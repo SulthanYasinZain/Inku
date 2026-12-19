@@ -25,5 +25,5 @@ Open <http://localhost:5173>. Run `npm run verify` to test and build.
 **2024 hackathon prototype:** credited as recorded in git history and the original README.
 
 - Muhammad Sulthan Yasin Zain
-- Muhammad Boby Pratama
-- Cinta Auliya Kusuma Ananda
+- Muhammad Boby Pratama ([@MBobyPratama](https://github.com/MBobyPratama))
+- Cinta Auliya Kusuma Ananda ([@CintaAuliya](https://github.com/CintaAuliya))
