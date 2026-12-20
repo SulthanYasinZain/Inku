@@ -25,6 +25,10 @@ redirect URIs and set both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`:
 - `http://localhost:5173/api/auth/callback/google`
 - `https://inku.mavetro.tech/api/auth/callback/google`
 
+Register the callback URIs exactly as shown in the Google Cloud console. If
+Google restricts access to test users, add the accounts that need to sign in
+in Google Auth Platform.
+
 Run `npm run verify` to test and build. After building, preview the production
 configuration with `npx wrangler deploy --dry-run`.
 
@@ -35,6 +39,10 @@ Apply schema changes explicitly with `npm run db:migrate:remote`, then use
 `npm run deploy`. `wrangler.jsonc` sets the production `BETTER_AUTH_URL`, which
 the Worker uses for Google callbacks and secure cookies; `.dev.vars` overrides
 it for local development only.
+
+After deploying, check that `/api/auth/ok` returns `200` and that
+`/api/auth-config` returns `{"googleConfigured":true}`. These checks confirm
+the Worker is configured, not that Google has accepted the OAuth settings.
 
 ## History
 
