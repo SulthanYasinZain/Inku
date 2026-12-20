@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Reac
 import type { StoryDetail, StoryList, StoryMetadata, StorySummary } from '../../shared/contracts'
 import { signOut } from '../auth/auth-client'
 import { EditorDialog } from '../editor/EditorDialog'
-import { listDrafts, removeDraft, type RecoveryDraft } from '../editor/recovery'
+import { discardDraft, listDrafts, type RecoveryDraft } from '../editor/recovery'
+import { acquireChapterLease, announceSessionSignOut, prepareSessionEditors, type ChapterLease } from '../editor/locks'
+import { RecoveryShelf } from './RecoveryShelf'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, headingClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError, storyHref, useStoryResource } from './api'
@@ -14,12 +16,13 @@ const workspaceClass = 'mx-auto w-full max-w-4xl px-5 sm:px-8'
 const WritingWorkspace = lazy(() => import('../editor/WritingWorkspace'))
 type LeaveMode = 'check' | 'discard' | 'anyway'
 
-function Library({ text, language, onUnauthorized }: {
+function Library({ text, language, userId, onUnauthorized }: {
   text: LibraryCopy
   language: Language
+  userId: string
   onUnauthorized: () => void
 }) {
-  const { resource, setResource, reload } = useStoryResource<StoryList>(storiesApi(), onUnauthorized)
+  const { resource, setResource, reload } = useStoryResource<StoryList>(storiesApi(), onUnauthorized, userId)
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<'limit' | 'createError'>()
   const [actionStory, setActionStory] = useState<StorySummary>()
@@ -44,7 +47,7 @@ function Library({ text, language, onUnauthorized }: {
     setNotice(undefined)
     try {
       const { story } = await requestStoryApi<{ story: StoryDetail }>(storiesApi(), onUnauthorized, {
-        method: 'POST', body: { title: text.untitled },
+        method: 'POST', body: { title: text.untitled }, userId,
       })
       window.location.assign(storyHref(story.id))
     } catch (error) {
@@ -115,6 +118,7 @@ function Library({ text, language, onUnauthorized }: {
             onCreate={() => void create()} onAction={setActionStory} />
         </>}
       </div>
+      {list && <RecoveryShelf userId={userId} storyIds={new Set(list.stories.map((story) => story.id))} text={text} />}
       {actionStory && <StoryDialog
         story={actionStory}
         text={text}
@@ -156,13 +160,18 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
   const [pending, setPending] = useState<RecoveryDraft[]>()
   const [checkFailed, setCheckFailed] = useState(false)
   const [discardFailed, setDiscardFailed] = useState(false)
+  const [editorsUnverified, setEditorsUnverified] = useState(false)
+  const leaveAbort = useRef<AbortController>(null)
   const mounted = useRef(false)
   const text = libraryCopy[language]
   const leaving = leaveMode !== undefined
 
   useLayoutEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      leaveAbort.current?.abort()
+    }
   }, [])
 
   useEffect(() => {
@@ -179,13 +188,27 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
     setLeaveMode(mode)
     setFailed(false)
     setDiscardFailed(false)
+    const leases: ChapterLease[] = []
+    const abort = new AbortController()
+    leaveAbort.current = abort
+    let peersChecked = !editorsUnverified
     try {
+      if (mode === 'check') {
+        peersChecked = await prepareSessionEditors(userId, sessionId, abort.signal)
+        if (!mounted.current || abort.signal.aborted) return
+        setEditorsUnverified(!peersChecked)
+      }
       if (mode === 'discard' && pending) {
         try {
           // Guards in storage leave edits made after the confirmation was shown intact.
           for (const draft of pending) {
             if (!mounted.current) return
-            await removeDraft(draft)
+            const lease = await acquireChapterLease(userId, draft.chapterId, abort.signal)
+            if (!lease) throw new Error('Draft is in use')
+            leases.push(lease)
+          }
+          for (const draft of pending) {
+            if (abort.signal.aborted || !await discardDraft(draft)) throw new Error('Draft changed')
           }
         } catch {
           if (mounted.current) setDiscardFailed(true)
@@ -196,9 +219,10 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
         try {
           const drafts = await listDrafts(userId)
           if (!mounted.current) return
-          setCheckFailed(false)
+          // Even without BroadcastChannel, known drafts still require a deliberate decision.
+          setCheckFailed(!drafts.length && !peersChecked)
           setPending(drafts.length ? drafts : undefined)
-          if (drafts.length) return
+          if (drafts.length || !peersChecked) return
         } catch {
           if (mounted.current) {
             setPending(undefined)
@@ -212,10 +236,14 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
       const { error } = await signOut()
       if (!mounted.current) return
       if (error) setFailed(true)
-      else onUnauthorized()
+      else {
+        announceSessionSignOut(userId, sessionId)
+        onUnauthorized()
+      }
     } catch {
       if (mounted.current) setFailed(true)
     } finally {
+      for (const lease of leases) lease.release()
       if (mounted.current) setLeaveMode(undefined)
     }
   }
@@ -248,7 +276,7 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
           {failed && !checkFailed && <p role="alert" className={`w-full sm:text-right ${detailClass}`}>{text.signOutError}</p>}
         </div>
       </header>
-      <Library text={text} language={language} onUnauthorized={onUnauthorized} />
+      <Library text={text} language={language} userId={userId} onUnauthorized={onUnauthorized} />
       {pending && (
         <EditorDialog title={text.pendingTitle} body={text.pendingBody} locked={leaving} onClose={() => setPending(undefined)}>
           <ul role="list" className="mt-3">
@@ -271,7 +299,8 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
         </EditorDialog>
       )}
       {checkFailed && (
-        <EditorDialog title={text.signOutCheckTitle} body={text.signOutCheckBody} locked={leaving}
+        <EditorDialog title={editorsUnverified ? text.signOutEditorsTitle : text.signOutCheckTitle}
+          body={editorsUnverified ? text.signOutEditorsBody : text.signOutCheckBody} locked={leaving}
           onClose={() => setCheckFailed(false)}>
           {failed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.signOutError}</p>}
           <div className="mt-6 flex flex-wrap justify-end gap-2">

@@ -1,4 +1,4 @@
-import { createStore, get, getMany, keys, update } from 'idb-keyval'
+import { createStore, get, getMany, keys } from 'idb-keyval'
 import { normalizeTitle } from '../../shared/contracts'
 import { DOCUMENT_SCHEMA_VERSION, validateDocument, type ProseDocument } from '../../shared/document'
 
@@ -11,6 +11,8 @@ export type RecoveryDraft = DraftKey & {
   editSeq: number
   updatedAt: number
   writerId: string
+  conflict?: true
+  copyAttempt?: { id: string; title: string }
 }
 
 let recoveryStore: ReturnType<typeof createStore> | undefined
@@ -40,6 +42,9 @@ function validDraft(value: unknown, slot: string): value is RecoveryDraft {
     && nonempty(draft.writerId) && normalizeTitle(draft.title) !== undefined
     && draft.schemaVersion === DOCUMENT_SCHEMA_VERSION && integerAtLeast(draft.baseVersion, 1)
     && integerAtLeast(draft.editSeq, 0) && integerAtLeast(draft.updatedAt, 0)
+    && (draft.conflict === undefined || draft.conflict === true)
+    && (draft.copyAttempt === undefined || (draft.copyAttempt !== null && nonempty(draft.copyAttempt.id)
+      && nonempty(draft.copyAttempt.title) && normalizeTitle(draft.copyAttempt.title) === draft.copyAttempt.title))
     // The cloud byte ceiling doesn't apply to drafts needed for recovery.
     && validateDocument(draft.content)
 }
@@ -53,37 +58,105 @@ export async function readDraft(key: DraftKey): Promise<RecoveryDraft | undefine
 
 /** Store an unsynced snapshot. The caller must only pass dirty edits. */
 export async function writeDraft(draft: RecoveryDraft): Promise<void> {
+  return storeDraft(draft)
+}
+
+// Without Web Locks two tabs can adopt the same writer and then independently advance
+// its sequence. Compare the last observed slot inside each read/write transaction.
+export function fallbackDraftStore(previous?: RecoveryDraft) {
+  function check(current: unknown) {
+    if (current !== undefined && (!previous || JSON.stringify(current) !== JSON.stringify(previous))) {
+      throw new Error('Recovery draft changed in another tab')
+    }
+  }
+  return {
+    async writeDraft(draft: RecoveryDraft) {
+      await storeDraft(draft, check)
+      previous = draft
+    },
+    async removeDraft(draft: RecoveryDraft) {
+      await removeDraft(draft, check)
+      previous = undefined
+    },
+    discardDraft: (draft: RecoveryDraft) => discardDraft(draft, check),
+    wasDiscarded: async (draft: RecoveryDraft) => (await get(markerKey(draft), store())) === true,
+  }
+}
+
+async function storeDraft(draft: RecoveryDraft, check?: (current: unknown) => void): Promise<void> {
   const slot = slotKey(draft)
   if (!validDraft(draft, slot)) throw new TypeError('Invalid recovery draft')
 
-  await update<unknown>(slot, (current) => {
-    if (current === undefined) return draft
-    if (!validDraft(current, slot)) throw new Error('Invalid stored recovery draft')
-    if (current.writerId !== draft.writerId) throw new Error('Recovery draft belongs to another writer')
-    if (draft.editSeq < current.editSeq || draft.baseVersion < current.baseVersion
-      || (draft.editSeq === current.editSeq && draft.baseVersion === current.baseVersion)) return current
-    return draft
-  }, store())
+  await changeSlot(draft, (current, objectStore, discarded) => {
+    if (discarded) throw new Error('Recovery draft was discarded')
+    check?.(current)
+    if (current !== undefined) {
+      if (!validDraft(current, slot)) throw new Error('Invalid stored recovery draft')
+      if (current.writerId !== draft.writerId) throw new Error('Recovery draft belongs to another writer')
+      if (draft.editSeq < current.editSeq || draft.baseVersion < current.baseVersion) return
+      if (draft.editSeq === current.editSeq && draft.baseVersion === current.baseVersion) {
+        // Upgrade metadata without an equal-generation writer replacing the stored manuscript.
+        if ((!draft.conflict || current.conflict) && (!draft.copyAttempt || current.copyAttempt)) return
+        if (draft.title !== current.title || JSON.stringify(draft.content) !== JSON.stringify(current.content)) {
+          throw new Error('Recovery draft changed')
+        }
+        objectStore.put({ ...current, conflict: current.conflict ?? draft.conflict, copyAttempt: current.copyAttempt ?? draft.copyAttempt }, slot)
+        return
+      }
+    }
+    objectStore.put(draft, slot)
+  })
 }
 
-export async function removeDraft(draft: RecoveryDraft): Promise<void> {
+const markerKey = (draft: RecoveryDraft) => JSON.stringify([null, draft.userId, draft.storyId, draft.chapterId, draft.writerId])
+
+type SlotStore = Parameters<Parameters<ReturnType<typeof createStore>>[1]>[0]
+
+function changeSlot<T>(draft: RecoveryDraft, change: (current: unknown, store: SlotStore, discarded: boolean) => T) {
   if (!validKey(draft) || !nonempty(draft.writerId) || !integerAtLeast(draft.editSeq, 0)) {
     throw new TypeError('Invalid recovery draft identity')
   }
   const slot = slotKey(draft)
-  await store()('readwrite', (objectStore) => new Promise<void>((resolve, reject) => {
+  return store()('readwrite', (objectStore) => new Promise<T>((resolve, reject) => {
     const transaction = objectStore.transaction
-    transaction.oncomplete = () => resolve()
+    let result: T
+    transaction.oncomplete = () => resolve(result)
     transaction.onabort = () => reject(transaction.error)
+    const marker = objectStore.get(markerKey(draft))
     const request = objectStore.get(slot)
     request.onsuccess = () => {
-      const current: unknown = request.result
-      // Check and delete within the same transaction; a separate delete could remove a new edit.
-      if (validDraft(current, slot) && current.writerId === draft.writerId && current.editSeq <= draft.editSeq) {
-        objectStore.delete(slot)
+      try {
+        result = change(request.result, objectStore, marker.result === true)
+      } catch (error) {
+        reject(error)
+        transaction.abort()
       }
     }
   }))
+}
+
+export async function removeDraft(draft: RecoveryDraft, check?: (current: unknown) => void): Promise<void> {
+  const slot = slotKey(draft)
+  await changeSlot(draft, (current, objectStore) => {
+    check?.(current)
+    if (validDraft(current, slot) && current.writerId === draft.writerId && current.editSeq <= draft.editSeq) {
+      objectStore.delete(slot)
+    }
+  })
+}
+
+/** A prose-free marker prevents an old tab from recreating an explicitly discarded generation. */
+export function discardDraft(draft: RecoveryDraft, check?: (current: unknown) => void) {
+  const slot = slotKey(draft)
+  return changeSlot(draft, (current, objectStore) => {
+    check?.(current)
+    if (current !== undefined && (!validDraft(current, slot) || current.writerId !== draft.writerId || current.editSeq > draft.editSeq)) {
+      return false
+    }
+    objectStore.put(true, markerKey(draft))
+    objectStore.delete(slot)
+    return true
+  })
 }
 
 export async function listDrafts(userId: string): Promise<RecoveryDraft[]> {

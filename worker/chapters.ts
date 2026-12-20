@@ -70,6 +70,42 @@ routes.post('/api/volumes/:id/chapters', ...mutation(), async (c) => {
   return chapter ? c.json({ chapter }, 201) : apiError(c, 'NOT_FOUND')
 })
 
+routes.post('/api/volumes/:id/chapters/recover', ...mutation(600_000), async (c) => {
+  const volumeId = c.req.param('id')
+  if (!uuid.test(volumeId)) return apiError(c, 'NOT_FOUND')
+  const body = readJsonObject(c)
+  if (!body) return apiError(c, 'VALIDATION')
+  const { id, schemaVersion, content } = body
+  const title = normalizeTitle(body.title)
+  if (typeof id !== 'string' || !uuid.test(id) || !title || schemaVersion !== DOCUMENT_SCHEMA_VERSION
+    || !validateDocument(content)) return apiError(c, 'VALIDATION')
+  const json = JSON.stringify(content)
+  if (measureBytes(json) > CHAPTER_MAX_BYTES) return apiError(c, 'CHAPTER_TOO_LARGE')
+
+  const { DB } = c.env
+  const inserted = await DB.prepare(`
+    INSERT INTO chapters (id, volume_id, position, title, content_json, schema_version, version, created_at, updated_at)
+    SELECT ?1, v.id, COALESCE((SELECT MAX(position) FROM chapters WHERE volume_id = v.id), 0) + 1,
+      ?2, ?3, ?4, 1, ?5, ?5
+    FROM volumes v JOIN stories s ON s.id = v.story_id WHERE v.id = ?6 AND s.user_id = ?7
+    ON CONFLICT(id) DO NOTHING
+    RETURNING ${newChapterFields}
+  `).bind(id, title, json, schemaVersion, Date.now(), volumeId, c.var.userId).first<ChapterMetadata>()
+  if (inserted) return c.json({ chapter: inserted }, 201)
+
+  // A caller can retry a lost response, but an ID collision never changes or exposes another chapter.
+  const existing = await DB.prepare(`
+    SELECT ${newChapterFields}, content_json = ?1 AS sameContent
+    FROM chapters WHERE id = ?2 AND volume_id = ?3 AND EXISTS (${chapterOwner})
+  `).bind(json, id, volumeId, c.var.userId).first<ChapterMetadata & { sameContent: number }>()
+  if (!existing) return apiError(c, 'NOT_FOUND')
+  const { sameContent, ...chapter } = existing
+  if (chapter.version !== 1 || chapter.title !== title || chapter.schemaVersion !== schemaVersion || !sameContent) {
+    return apiError(c, 'VERSION_CONFLICT', chapter.version)
+  }
+  return c.json({ chapter })
+})
+
 routes.get('/api/chapters/:id', requireSession, async (c) => {
   const id = c.req.param('id')
   if (!uuid.test(id)) return apiError(c, 'NOT_FOUND')

@@ -186,7 +186,11 @@ it('enforces writing limits and ownership cascades in D1', async () => {
     .run()).rejects.toThrow(/CHECK/)
 })
 
-describe('private stories', () => {
+// These integration cases can make dozens of sequential authenticated requests to
+// a separate local D1 process. Allow for slower machines without changing unit-test limits.
+const integration = { timeout: 30_000 }
+
+describe('private stories', integration, () => {
   it('requires a persisted Better Auth session on every route', async () => {
     const path = `/${crypto.randomUUID()}`
     for (const response of [
@@ -285,7 +289,7 @@ describe('private stories', () => {
       expect(story.volumeCount).toBe(1)
       expect(story.chapterCount).toBe(1)
     }
-  }, 15_000)
+  })
 
   it('rolls back the story and volume if the initial chapter insert fails', async () => {
     const { user, cookie } = await writer()
@@ -364,7 +368,7 @@ describe('private stories', () => {
     expect(listed).toMatchObject([{ id: story.id, title: 'Final title', coverColor: 'ochre' }])
     expect(await readStory(await stories(path, 'GET', cookie)))
       .toMatchObject({ id: story.id, title: 'Final title', coverColor: 'ochre' })
-  }, 15_000)
+  })
 
   it('trims titles, rejects invalid values, and sorts the list by last edit', async () => {
     const { cookie } = await writer()
@@ -445,7 +449,7 @@ describe('private stories', () => {
   })
 })
 
-describe('private writing hierarchy', () => {
+describe('private writing hierarchy', integration, () => {
   async function fixture() {
     const { cookie } = await writer()
     const story = await readStory(await stories('', 'POST', cookie, {}))
@@ -454,7 +458,12 @@ describe('private writing hierarchy', () => {
     return {
       cookie, story, volume, chapter, volumesPath: `/stories/${story.id}/volumes`,
       volumePath: `/volumes/${volume.id}`, chapterPath: `/chapters/${chapter.id}`,
+      recoveryPath: `/volumes/${volume.id}/chapters/recover`,
     }
+  }
+
+  function recoveryBody() {
+    return { id: crypto.randomUUID(), title: '  Fajar — Recovery copy  ', schemaVersion: 1, content: DEFAULT_DOC }
   }
 
   it('requires a session and hides every hierarchy route from another account', async () => {
@@ -464,6 +473,7 @@ describe('private writing hierarchy', () => {
       [f.volumesPath, 'POST', {}],
       [f.volumePath, 'PATCH', { title: 'Not mine' }],
       [`${f.volumePath}/chapters`, 'POST', {}],
+      [f.recoveryPath, 'POST', recoveryBody()],
       [f.chapterPath, 'GET', undefined],
       [f.chapterPath, 'PUT', { version: 1, content: DEFAULT_DOC }],
       [f.chapterPath, 'PUT', { version: 9, content: DEFAULT_DOC }],
@@ -472,6 +482,150 @@ describe('private writing hierarchy', () => {
       await expectError(await api(path, method, other.cookie, body), 404, 'NOT_FOUND')
     }
     expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+  })
+
+  it('rejects editor reads, saves and copies from a stale account even with an otherwise valid session', async () => {
+    const f = await fixture()
+    const headers = { cookie: f.cookie, origin, 'content-type': 'application/json', 'X-Inku-User': 'previous-user' }
+    for (const [path, method, body] of [
+      [f.chapterPath, 'GET', undefined],
+      [f.chapterPath, 'PUT', { version: 1, content: DEFAULT_DOC }],
+      [f.recoveryPath, 'POST', recoveryBody()],
+    ] as const) {
+      await expectError(await app.request(`${origin}/api${path}`, {
+        method, headers, body: JSON.stringify(body),
+      }, env), 401, 'UNAUTHENTICATED')
+    }
+    expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+  })
+
+  it('validates origin, ownership, chapter ID, title, schema and prose before creating a recovery copy', async () => {
+    const f = await fixture()
+    const valid = recoveryBody()
+    const url = `${origin}/api${f.recoveryPath}`
+    for (const foreign of [undefined, `${origin}.example.test`]) {
+      const headers = new Headers({ cookie: f.cookie, 'content-type': 'application/json' })
+      if (foreign !== undefined) headers.set('origin', foreign)
+      await expectError(await app.request(url, {
+        method: 'POST', headers, body: JSON.stringify(valid),
+      }, env), 403, 'FORBIDDEN_ORIGIN')
+    }
+    for (const volumeId of ['invalid', crypto.randomUUID()]) {
+      await expectError(await api(`/volumes/${volumeId}/chapters/recover`, 'POST', f.cookie, valid), 404, 'NOT_FOUND')
+    }
+    for (const body of [
+      undefined, [], { ...valid, id: undefined }, { ...valid, id: 'invalid' }, { ...valid, id: 123 },
+      { ...valid, title: undefined }, { ...valid, title: ' ' }, { ...valid, title: '🪶'.repeat(201) },
+      { ...valid, schemaVersion: undefined }, { ...valid, schemaVersion: 2 }, { ...valid, schemaVersion: '1' },
+      { ...valid, content: undefined }, { ...valid, content: { type: 'doc', content: [{ type: 'codeBlock' }] } },
+    ]) {
+      await expectError(await api(f.recoveryPath, 'POST', f.cookie, body), 400, 'VALIDATION')
+    }
+    expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+  })
+
+  it('enforces UTF-8 chapter and request size limits on recovery copies', async () => {
+    const f = await fixture()
+    const valid = recoveryBody()
+    function withText(text: string) {
+      return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+    }
+    const available = CHAPTER_MAX_BYTES - measureBytes(JSON.stringify(withText('')))
+    const text = '界'.repeat(Math.floor(available / 3)) + 'a'.repeat(available % 3)
+    const content = withText(text)
+    expect(measureBytes(JSON.stringify(content))).toBe(CHAPTER_MAX_BYTES)
+    await expectError(await api(f.recoveryPath, 'POST', f.cookie, { ...valid, content: withText(text + 'a') }),
+      413, 'CHAPTER_TOO_LARGE')
+
+    const json = JSON.stringify({ ...valid, content })
+    const exact = ' '.repeat(600_000 - measureBytes(json)) + json
+    const init = { method: 'POST', headers: { cookie: f.cookie, origin, 'content-type': 'application/json' } }
+    const url = `${origin}/api${f.recoveryPath}`
+    await expectError(await app.request(url, { ...init, body: exact + ' ' }, env), 413, 'TOO_LARGE')
+    expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+    expect((await app.request(url, { ...init, body: exact }, env)).status).toBe(201)
+  })
+
+  it('stores a full recovery copy without modifying the original or consuming a story slot', async () => {
+    const f = await fixture()
+    for (let i = 0; i < 4; i++) expect((await stories('', 'POST', f.cookie, {})).status).toBe(201)
+    const listBefore = await readJson<StoryList>(await stories('', 'GET', f.cookie))
+    const originalContent = {
+      type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Already saved' }] }],
+    }
+    expect((await api(f.chapterPath, 'PUT', f.cookie, { version: 1, title: 'Original', content: originalContent }))
+      .status).toBe(200)
+    const original = await readJson<ChapterDetail>(await api(f.chapterPath, 'GET', f.cookie))
+    const content = {
+      type: 'doc', content: [{
+        type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Fajar 🪶', marks: [{ type: 'bold' }] }],
+      }],
+    }
+    const body = { ...recoveryBody(), content }
+    const response = await api(f.recoveryPath, 'POST', f.cookie, body)
+    expect(response.status).toBe(201)
+    expect(response.headers.get('Cache-Control')).toBe(noStore)
+    const result = await readJson<{ chapter: ChapterMetadata }>(response)
+    expect(result).toEqual({
+      chapter: {
+        id: body.id, position: 2, title: body.title.trim(), schemaVersion: 1, version: 1,
+        createdAt: expect.any(Number), updatedAt: expect.any(Number),
+      },
+    })
+    const { createdAt, ...chapter } = result.chapter
+    expect(chapter.updatedAt).toBe(createdAt)
+    expect(await readJson<ChapterDetail>(await api(`/chapters/${body.id}`, 'GET', f.cookie))).toEqual({
+      ...chapter, storyId: f.story.id, volumeId: f.volume.id, content,
+    })
+    expect(await readJson<ChapterDetail>(await api(f.chapterPath, 'GET', f.cookie))).toEqual(original)
+    const listAfter = await readJson<StoryList>(await stories('', 'GET', f.cookie))
+    expect(listAfter).toEqual({
+      ...listBefore,
+      stories: listBefore.stories.map((story) => story.id === f.story.id ? { ...story, chapterCount: 2 } : story),
+    })
+    await expectError(await stories('', 'POST', f.cookie, {}), 409, 'STORY_LIMIT')
+  })
+
+  it('replays identical recoveries and does not overwrite or disclose colliding IDs', async () => {
+    const f = await fixture()
+    const other = await fixture()
+    const body = recoveryBody()
+    const responses = await Promise.all(Array.from({ length: 3 }, () => api(f.recoveryPath, 'POST', f.cookie, body)))
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 200, 201])
+    const created = await responses.find((response) => response.status === 201)!.json()
+    for (const response of responses.filter((response) => response.status === 200)) {
+      expect(await response.json()).toEqual(created)
+    }
+    const changedContent = { type: 'doc', content: [{ type: 'heading', attrs: { level: 1 } }] }
+    for (const invalid of [{ ...body, title: 'Different' }, { ...body, content: changedContent }]) {
+      await expectError(await api(f.recoveryPath, 'POST', f.cookie, invalid), 409, 'VERSION_CONFLICT',
+        { currentVersion: 1 })
+    }
+    const copyPath = `/chapters/${body.id}`
+    expect(await (await api(copyPath, 'GET', f.cookie)).json())
+      .toMatchObject({ title: body.title.trim(), content: body.content, version: 1 })
+    expect((await api(copyPath, 'PUT', f.cookie, { version: 1, content: body.content })).status).toBe(200)
+    await expectError(await api(f.recoveryPath, 'POST', f.cookie, body), 409, 'VERSION_CONFLICT', { currentVersion: 2 })
+    await expectError(await api(f.recoveryPath, 'POST', other.cookie, body), 404, 'NOT_FOUND')
+    await expectError(await api(other.recoveryPath, 'POST', other.cookie, body), 404, 'NOT_FOUND')
+    expect(await readStory(await stories(`/${other.story.id}`, 'GET', other.cookie))).toEqual(other.story)
+
+    const volume = await readJson<{ volume: VolumeMetadata }>(await api(f.volumesPath, 'POST', f.cookie, {}))
+    await expectError(await api(`/volumes/${volume.volume.id}/chapters/recover`, 'POST', f.cookie, body), 404, 'NOT_FOUND')
+    const outline = await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))
+    expect(outline.volumes.map((row) => row.chapterCount)).toEqual([2, 0])
+  })
+
+  it('shares atomic chapter positioning between concurrent recovery copies and regular appends', async () => {
+    const f = await fixture()
+    await env.DB.prepare('UPDATE chapters SET position = 4 WHERE id = ?').bind(f.chapter.id).run()
+    const responses = await Promise.all([
+      ...Array.from({ length: 3 }, () => api(f.recoveryPath, 'POST', f.cookie, recoveryBody())),
+      api(`${f.volumePath}/chapters`, 'POST', f.cookie, {}),
+    ])
+    expect(responses.map((response) => response.status)).toEqual([201, 201, 201, 201])
+    const outline = await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))
+    expect(outline.volumes[0].chapters.map((row) => row.position)).toEqual([4, 5, 6, 7, 8])
   })
 
   it('appends both levels at MAX(position) + 1, even with gaps and concurrent requests, and renames volumes', async () => {

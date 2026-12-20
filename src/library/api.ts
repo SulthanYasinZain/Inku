@@ -22,13 +22,16 @@ export class StoryApiError extends Error {
 export async function requestStoryApi<T>(
   path: string,
   onUnauthorized: () => void,
-  options: { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: object; signal?: AbortSignal } = {},
+  options: { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: object; signal?: AbortSignal; userId?: string } = {},
 ): Promise<T> {
   const { method, body, signal } = options
   const response = await fetch(path, {
     method,
     signal,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: {
+      ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      ...(options.userId && { 'X-Inku-User': options.userId }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) {
@@ -45,13 +48,13 @@ type Resource<T> =
   | { status: 'error'; notFound: boolean }
   | { status: 'ready'; data: T }
 
-export function useStoryResource<T>(path: string, onUnauthorized: () => void) {
+export function useStoryResource<T>(path: string, onUnauthorized: () => void, userId: string) {
   const [attempt, setAttempt] = useState(0)
   const [resource, setResource] = useState<Resource<T>>({ status: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
-    void requestStoryApi<T>(path, onUnauthorized, { signal: controller.signal }).then(
+    void requestStoryApi<T>(path, onUnauthorized, { signal: controller.signal, userId }).then(
       (data) => {
         if (!controller.signal.aborted) setResource({ status: 'ready', data })
       },
@@ -62,7 +65,7 @@ export function useStoryResource<T>(path: string, onUnauthorized: () => void) {
       },
     )
     return () => controller.abort()
-  }, [attempt, onUnauthorized, path])
+  }, [attempt, onUnauthorized, path, userId])
 
   function reload() {
     setResource({ status: 'loading' })

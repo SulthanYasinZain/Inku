@@ -12,7 +12,9 @@ export function RenameIcon() {
   )
 }
 
-export function ProseSurface({ editor, text, locked }: { editor: Editor; text: EditorCopy; locked: boolean }) {
+export function ProseSurface({ editor, text, locked, readOnly }: {
+  editor: Editor; text: EditorCopy; locked: boolean; readOnly: boolean
+}) {
   const flags = useEditorState({
     editor,
     selector: ({ editor: instance }) => ({
@@ -35,7 +37,7 @@ export function ProseSurface({ editor, text, locked }: { editor: Editor; text: E
 
   return (
     <>
-      <div role="group" aria-label={text.format} className="writing-format">
+      {!readOnly && <div role="group" aria-label={text.format} className="writing-format">
         {formats.map(({ label, char, style, active, toggle }) => (
           <button key={char} type="button" className={`${formatClass} font-serif ${style}`}
             aria-label={label} title={label} aria-pressed={active} disabled={locked}
@@ -50,9 +52,11 @@ export function ProseSurface({ editor, text, locked }: { editor: Editor; text: E
             H{level}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="writing-body">
-        {flags.empty && <p aria-hidden="true" className="writing-placeholder">{text.startWriting}</p>}
+        {flags.empty && <p aria-hidden={!readOnly || undefined} className="writing-placeholder">
+          {readOnly ? text.readOnlyEmpty : text.startWriting}
+        </p>}
         <EditorContent editor={editor} />
       </div>
     </>

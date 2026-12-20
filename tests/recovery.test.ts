@@ -1,7 +1,7 @@
-import { createStore, get, getMany, update } from 'idb-keyval'
+import { createStore, get, getMany } from 'idb-keyval'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHAPTER_MAX_BYTES, DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION, measureBytes } from '../shared/document'
-import { listDrafts, readDraft, removeDraft, writeDraft, type DraftKey, type RecoveryDraft } from '../src/editor/recovery'
+import { discardDraft, fallbackDraftStore, listDrafts, readDraft, removeDraft, writeDraft, type DraftKey, type RecoveryDraft } from '../src/editor/recovery'
 
 const storage = vi.hoisted(() => {
   const rows = new Map<string, unknown>()
@@ -18,22 +18,28 @@ vi.mock('idb-keyval', () => ({
   createStore: vi.fn(() => (mode: string, use: (objectStore: unknown) => Promise<void>) => {
     if (mode !== 'readwrite') throw new Error('Expected a readwrite transaction')
     return storage.enqueue(() => {
-      const transaction: { oncomplete?: () => void; onabort?: () => void; error?: Error } = {}
-      let readKey: string
-      let deleteKey: string | undefined
-      const request: { result?: unknown; onsuccess?: () => void } = {}
+      let aborted = false
+      const transaction: { oncomplete?: () => void; onabort?: () => void; error?: Error; abort: () => void } = {
+        abort() { aborted = true },
+      }
+      const requests: { result?: unknown; onsuccess?: () => void }[] = []
+      const changes: (() => unknown)[] = []
       const done = use({
         transaction,
-        get: (key: string) => { readKey = key; return request },
-        delete: (key: string) => { deleteKey = key },
+        get: (key: string) => {
+          const request = { result: storage.rows.get(key) }
+          requests.push(request)
+          return request
+        },
+        put: (value: unknown, key: string) => { changes.push(() => storage.rows.set(key, structuredClone(value))) },
+        delete: (key: string) => { changes.push(() => storage.rows.delete(key)) },
       })
-      request.result = storage.rows.get(readKey!)
-      request.onsuccess?.()
-      if (storage.abort) {
+      requests.forEach((request) => request.onsuccess?.())
+      if (storage.abort || aborted) {
         transaction.error = storage.abort
         transaction.onabort?.()
       } else {
-        if (deleteKey !== undefined) storage.rows.delete(deleteKey)
+        changes.forEach((change) => change())
         transaction.oncomplete?.()
       }
       return done
@@ -42,9 +48,6 @@ vi.mock('idb-keyval', () => ({
   get: vi.fn((key: string) => storage.enqueue(() => storage.rows.get(key))),
   getMany: vi.fn((keys: string[]) => storage.enqueue(() => keys.map((key) => storage.rows.get(key)))),
   keys: vi.fn(() => storage.enqueue(() => [...storage.rows.keys()])),
-  update: vi.fn((key: string, apply: (value: unknown) => unknown) => storage.enqueue(() => {
-    storage.rows.set(key, structuredClone(apply(storage.rows.get(key))))
-  })),
 }))
 
 const key = { userId: 'account', storyId: 'story', chapterId: 'chapter' }
@@ -130,6 +133,47 @@ describe('chapter recovery drafts', () => {
     await removeDraft(newest)
   })
 
+  it('persists conflict and copy retry metadata at the same edit sequence', async () => {
+    const initial = draft()
+    const tagged = { ...initial, conflict: true as const, copyAttempt: { id: 'copy-id', title: 'Copy title' } }
+    await writeDraft(initial)
+    await writeDraft(tagged)
+    await writeDraft(initial)
+    expect(await readDraft(key)).toEqual(tagged)
+    expect(await listDrafts(key.userId)).toEqual([tagged])
+  })
+
+  it('does not let a second fallback tab overwrite or clear edits from the same recovered writer', async () => {
+    const original = draft()
+    await writeDraft(original)
+    const first = fallbackDraftStore(original)
+    const second = fallbackDraftStore(original)
+    const updated = draft({ title: 'First tab', editSeq: 2 })
+    await first.writeDraft(updated)
+    const stale = draft({ title: 'Second tab', editSeq: 3 })
+    await expect(second.writeDraft(stale)).rejects.toThrow('changed')
+    await expect(second.removeDraft(stale)).rejects.toThrow('changed')
+    await expect(second.discardDraft(stale)).rejects.toThrow('changed')
+    expect(await readDraft(key)).toEqual(updated)
+    expect(await first.discardDraft(updated)).toBe(true)
+    expect(await second.wasDiscarded(stale)).toBe(true)
+    await expect(second.writeDraft(stale)).rejects.toThrow('discarded')
+  })
+
+  it('blocks resurrection by discarded writers, keeps newer drafts and allows a fresh writer', async () => {
+    const old = draft()
+    await writeDraft({ ...old, editSeq: 2 })
+    expect(await discardDraft(old)).toBe(false)
+    expect(await discardDraft({ ...old, editSeq: 2 })).toBe(true)
+    expect(await listDrafts(key.userId)).toEqual([])
+    await expect(writeDraft({ ...old, editSeq: 3 })).rejects.toThrow('discarded')
+    const fresh = draft({ writerId: 'fresh' })
+    await writeDraft(fresh)
+    expect(await readDraft(key)).toEqual(fresh)
+    await removeDraft(fresh)
+    await expect(writeDraft(old)).rejects.toThrow('discarded')
+  })
+
   it.each([
     { userId: 'wrong-account' }, { storyId: 'wrong-story' }, { chapterId: 'wrong-chapter' },
     { writerId: '' }, { title: 1 }, { title: '  ' }, { baseVersion: 0 }, { editSeq: -1 },
@@ -155,8 +199,9 @@ describe('chapter recovery drafts', () => {
 
   it('surfaces storage failures, including quota errors and aborted cleanup', async () => {
     const quota = new DOMException('Storage is full', 'QuotaExceededError')
-    vi.mocked(update).mockRejectedValueOnce(quota)
+    storage.abort = quota
     await expect(writeDraft(draft())).rejects.toBe(quota)
+    storage.abort = undefined
     const unavailable = new Error('IndexedDB unavailable')
     vi.mocked(get).mockRejectedValueOnce(unavailable)
     await expect(readDraft(key)).rejects.toBe(unavailable)

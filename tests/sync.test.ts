@@ -3,6 +3,7 @@ import type { ChapterDetail, ChapterSaved, ChapterWrite } from '../shared/contra
 import { DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION, type ProseDocument } from '../shared/document'
 import { ChapterSync, recoveryDisposition } from '../src/editor/sync'
 import type { DraftKey, RecoveryDraft } from '../src/editor/recovery'
+import type { CopyRequest } from '../src/editor/recoveryCopy'
 import { StoryApiError } from '../src/library/api'
 
 const key: DraftKey = { userId: 'writer', storyId: 'story', chapterId: 'chapter' }
@@ -30,6 +31,7 @@ function setup(options: Partial<ConstructorParameters<typeof ChapterSync>[3]> = 
   const port = {
     writeDraft: vi.fn<(draft: RecoveryDraft) => Promise<void>>().mockResolvedValue(undefined),
     removeDraft: vi.fn<(draft: RecoveryDraft) => Promise<void>>().mockResolvedValue(undefined),
+    wasDiscarded: undefined as ((draft: RecoveryDraft) => Promise<boolean>) | undefined,
     put: vi.fn(async (body: ChapterWrite) => saved(body.version + 1)),
     get: vi.fn(async () => chapter),
     onChange: vi.fn(),
@@ -192,6 +194,16 @@ describe('ChapterSync flush and acknowledgements', () => {
 })
 
 describe('ChapterSync recovery and conflicts', () => {
+  it('does not automatically upload a recovered draft discarded elsewhere without a Web Lock', async () => {
+    const { sync, port } = setup({ recovered: fixture(), online: false })
+    port.wasDiscarded = async () => true
+    sync.setOnline(true)
+    await advance(60_000)
+    expect(port.put).not.toHaveBeenCalled()
+    expect(sync.state).toMatchObject({ dirty: true, backedUp: false, issue: 'conflict' })
+    expect(sync.draft()?.content).toEqual(text('Device prose'))
+  })
+
   it('restores title and prose from a matching base after GET and adopts the stored writer', async () => {
     const recovered = fixture()
     expect(recoveryDisposition(remote, recovered)).toBe('restore')
@@ -215,7 +227,10 @@ describe('ChapterSync recovery and conflicts', () => {
 
   it('keeps a recovered draft on a divergent version and never auto-overwrites', async () => {
     const { sync, port, edit } = setup({ recovered: fixture() }, { ...remote, version: 2 })
+    await advance(0)
     expect(sync.state).toMatchObject({ issue: 'conflict', backedUp: true })
+    expect(port.writeDraft).toHaveBeenCalledWith(expect.objectContaining({ conflict: true }))
+    port.writeDraft.mockClear()
     edit('conflicted but still editable')
     expect(await sync.flush()).toBe(false)
     await advance(120_000)
@@ -333,5 +348,84 @@ describe('ChapterSync connectivity and failure', () => {
     expect(port.put).not.toHaveBeenCalled()
     expect(port.writeDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: text(value) }))
     expect(sync.state).toMatchObject({ dirty: true, backedUp: true, issue: 'sizeError' })
+  })
+})
+
+describe('saving a local conflict copy', () => {
+  const copyMetadata = (body: CopyRequest) => ({
+    id: body.id, title: body.title, schemaVersion: body.schemaVersion, version: 1, position: 2,
+    updatedAt: 1, createdAt: 1,
+  })
+
+  it('retains the draft on lost response and replays the same UUID and localized title after reload', async () => {
+    const diverged = { ...remote, version: 2 }
+    const first = setup({ recovered: fixture() }, diverged)
+    const submit = vi.fn(async (body: CopyRequest) => copyMetadata(body))
+    submit.mockRejectedValueOnce(new Error('Response lost'))
+    await expect(first.sync.saveCopy('conflict copy', submit)).rejects.toThrow('Response lost')
+    const draft = first.port.writeDraft.mock.lastCall![0]
+    expect(draft).toMatchObject({ conflict: true, title: 'Restored title', content: text('Device prose') })
+    expect(draft.copyAttempt?.id).toBe(submit.mock.calls[0][0].id)
+    expect(first.port.removeDraft).not.toHaveBeenCalled()
+    await first.sync.dispose()
+
+    const second = setup({ recovered: draft }, diverged)
+    const result = await second.sync.saveCopy('salinan konflik', submit)
+    expect(result).toMatchObject({ cleared: true, chapter: { title: 'Restored title (conflict copy)' } })
+    expect(submit.mock.calls[1][0]).toEqual(submit.mock.calls[0][0])
+    expect(second.sync.state.dirty).toBe(false)
+    expect(second.port.removeDraft).toHaveBeenCalledExactlyOnceWith(draft)
+    expect(second.port.put).not.toHaveBeenCalled()
+  })
+
+  it('does not clear edits made during a copy request', async () => {
+    const { sync, port, edit } = setup({ recovered: fixture() }, { ...remote, version: 2 })
+    const accepted = deferred<void>()
+    const started = deferred<void>()
+    const submit = vi.fn(async (body: CopyRequest) => {
+      started.resolve()
+      await accepted.promise
+      return copyMetadata(body)
+    })
+    const copying = sync.saveCopy('conflict copy', submit)
+    await started.promise
+    edit('Newer text')
+    accepted.resolve()
+    expect(await copying).toMatchObject({ cleared: false })
+    expect(port.removeDraft).not.toHaveBeenCalled()
+    expect(sync.state.dirty).toBe(true)
+    expect(await sync.protect()).toBe(true)
+    expect(port.writeDraft.mock.lastCall![0]).toMatchObject({ content: text('Newer text'), conflict: true })
+    expect(port.writeDraft.mock.lastCall![0].copyAttempt).toBeUndefined()
+  })
+
+  it('retains a confirmed copy with the replay ID if local cleanup fails', async () => {
+    const { sync, port } = setup({ recovered: fixture() }, { ...remote, version: 2 })
+    const submit = vi.fn(async (body: CopyRequest) => copyMetadata(body))
+    port.removeDraft.mockRejectedValueOnce(new Error('Storage unavailable'))
+    expect(await sync.saveCopy('conflict copy', submit)).toMatchObject({ cleared: false })
+    expect(sync.state).toMatchObject({ dirty: true, storageFailed: true })
+    expect(await sync.saveCopy('conflict copy', submit)).toMatchObject({ cleared: true })
+    expect(submit.mock.calls[1][0].id).toBe(submit.mock.calls[0][0].id)
+  })
+
+  it('keeps the local copy usable offline and refuses oversized documents', async () => {
+    const { sync, edit } = setup({ recovered: fixture(), online: false }, { ...remote, version: 2 })
+    const submit = vi.fn(async (body: CopyRequest) => copyMetadata(body))
+    expect(await sync.saveCopy('conflict copy', submit)).toBeUndefined()
+    expect(sync.readContent()).toEqual(text('Device prose'))
+    sync.setOnline(true)
+    edit('x'.repeat(500_001))
+    expect(await sync.saveCopy('conflict copy', submit)).toBeUndefined()
+    expect(sync.state.dirty).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('acknowledges a confirmed copy when the draft existed only in memory', async () => {
+    const { sync, port } = setup({ recovered: fixture(), inMemory: true }, { ...remote, version: 2 })
+    port.writeDraft.mockRejectedValue(new Error('Storage unavailable'))
+    port.removeDraft.mockRejectedValue(new Error('Storage unavailable'))
+    expect(await sync.saveCopy('conflict copy', async (body) => copyMetadata(body))).toMatchObject({ cleared: true })
+    expect(sync.state).toMatchObject({ dirty: false, storageFailed: true })
   })
 })

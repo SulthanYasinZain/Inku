@@ -2,6 +2,7 @@ import { normalizeTitle, type ChapterDetail, type ChapterSaved, type ChapterWrit
 import { CHAPTER_MAX_BYTES, measureBytes, validateDocument, type ProseDocument } from '../../shared/document'
 import { StoryApiError } from '../library/api'
 import type { DraftKey, RecoveryDraft } from './recovery'
+import { copyRequest, copyTitle, type SubmitCopy } from './recoveryCopy'
 
 const LOCAL_IDLE = 300
 const LOCAL_MAX_WAIT = 1_500
@@ -23,6 +24,8 @@ export type SyncState = {
 type Port = {
   writeDraft: (draft: RecoveryDraft) => Promise<void>
   removeDraft: (draft: RecoveryDraft) => Promise<void>
+  discardDraft?: (draft: RecoveryDraft) => Promise<boolean>
+  wasDiscarded?: (draft: RecoveryDraft) => Promise<boolean>
   put: (body: ChapterWrite) => Promise<ChapterSaved>
   get: () => Promise<ChapterDetail>
   onChange: (state: SyncState) => void
@@ -47,6 +50,7 @@ function equalJSON(a: unknown, b: unknown): boolean {
 /** Only use these after an authenticated and validated chapter GET. */
 export function recoveryDisposition(remote: ChapterDetail, draft: RecoveryDraft) {
   if (draft.schemaVersion !== remote.schemaVersion) return 'unsupported'
+  if (draft.conflict || draft.copyAttempt) return 'conflict'
   if (draft.baseVersion === remote.version) return 'restore'
   if (remote.version > draft.baseVersion && draft.title === remote.title && equalJSON(draft.content, remote.content)) return 'acknowledged'
   return 'conflict'
@@ -69,8 +73,11 @@ export class ChapterSync {
   private baseVersion: number
   private acked = 0
   private writerId?: string
-  private savedLocal?: { editSeq: number; baseVersion: number }
-  private localFlight?: { editSeq: number; baseVersion: number; promise: Promise<boolean> }
+  private savedLocal?: RecoveryDraft
+  private localFlight?: { draft: RecoveryDraft; promise: Promise<boolean> }
+  private conflict?: true
+  private copyAttempt?: RecoveryDraft['copyAttempt']
+  private copying = false
   private localTail: Promise<unknown> = Promise.resolve()
   private localTimer?: ReturnType<typeof setTimeout>
   private cloudTimer?: ReturnType<typeof setTimeout>
@@ -94,6 +101,7 @@ export class ChapterSync {
 
   constructor(private key: DraftKey, private remote: ChapterDetail, private port: Port, options: {
     recovered?: RecoveryDraft
+    inMemory?: boolean
     storageFailed?: boolean
     online: boolean
   }) {
@@ -106,15 +114,20 @@ export class ChapterSync {
     this.baseVersion = recovered?.baseVersion ?? remote.version
     if (recovered) {
       this.acked = recovered.editSeq - 1
-      this.savedLocal = recovered
+      this.savedLocal = options.inMemory ? undefined : recovered
       this.writerId = recovered.writerId
       this.lastEdit = this.cloudSince = Date.now()
-      if (this.baseVersion !== remote.version) this.issue = 'conflict'
+      this.copyAttempt = recovered.copyAttempt
+      if (recoveryDisposition(remote, recovered) === 'conflict') {
+        this.issue = 'conflict'
+        this.conflict = true
+      }
     }
   }
 
   start() {
     this.publish()
+    if (this.state.dirty && !this.state.backedUp) void this.flushLocal()
     this.scheduleCloud()
   }
 
@@ -132,11 +145,13 @@ export class ChapterSync {
   get title() { return this.latest.title }
   get chapterId() { return this.key.chapterId }
   readContent() { return this.latest.read() }
+  draft() { return this.state.dirty ? this.snapshot() : undefined }
 
   edit(changes: { title?: string; read?: () => ProseDocument }) {
     if (this.disposed || this.suspended) return
     const now = Date.now()
     this.writerId ??= crypto.randomUUID()
+    this.copyAttempt = undefined
     this.latest = {
       title: changes.title ?? this.latest.title,
       read: changes.read ?? this.latest.read,
@@ -183,7 +198,7 @@ export class ChapterSync {
     clearTimeout(this.localTimer)
     this.localSince = undefined
     if (!this.state.dirty || this.isLatest(this.savedLocal)) return Promise.resolve(true)
-    if (this.isLatest(this.localFlight)) return this.localFlight!.promise
+    if (this.isLatest(this.localFlight?.draft)) return this.localFlight!.promise
     const draft = this.snapshot()
     const promise = this.queueLocal(async () => {
       if (draft.editSeq <= this.acked) return true
@@ -199,7 +214,7 @@ export class ChapterSync {
         this.publish()
       }
     })
-    this.localFlight = { editSeq: draft.editSeq, baseVersion: draft.baseVersion, promise }
+    this.localFlight = { draft, promise }
     void promise.then(() => { if (this.localFlight?.promise === promise) this.localFlight = undefined })
     return promise
   }
@@ -227,6 +242,7 @@ export class ChapterSync {
 
   /** Stop autosave while deleting the owned backup, without deleting another writer's draft. */
   async discard() {
+    if (this.disposed || this.copying) return false
     this.suspended = true
     clearTimeout(this.cloudTimer)
     clearTimeout(this.localTimer)
@@ -234,7 +250,7 @@ export class ChapterSync {
       await this.flight
       if (!this.state.dirty) return true
       const draft = this.snapshot()
-      if (!await this.remove(draft)) return false
+      if (!await this.remove(draft, true)) return false
       this.acked = this.latest.editSeq
       this.savedLocal = undefined
       this.publish()
@@ -249,7 +265,47 @@ export class ChapterSync {
     this.disposed = true
     clearTimeout(this.cloudTimer)
     // Edits capture an immutable ProseMirror node, so this remains safe after the view is destroyed.
-    void this.flushLocal()
+    return this.flushLocal().then(async (protectedDraft) => {
+      await this.localTail
+      return protectedDraft
+    })
+  }
+
+  async saveCopy(label: string, submit: SubmitCopy) {
+    if (!this.state.dirty || this.disposed || this.suspended || this.copying || !this.online ||
+        !this.authorized || (this.issue !== 'conflict' && this.issue !== 'missing')) return
+    const attempt = this.copyAttempt ?? { id: crypto.randomUUID(), title: copyTitle(this.title, label) }
+    const snapshot = { ...this.snapshot(), copyAttempt: attempt, conflict: true as const }
+    const body = copyRequest(snapshot, attempt)
+    if (!body) return
+    this.copying = true
+    this.conflict = true
+    this.copyAttempt = attempt
+    try {
+      // Persist the replay ID with the exact source snapshot before attempting the POST.
+      await this.flushLocal()
+      if (this.disposed || !this.authorized) return
+      const chapter = await submit(body)
+      if (chapter.id !== body.id || chapter.title !== body.title || chapter.schemaVersion !== body.schemaVersion) {
+        throw new Error('Unexpected recovery response')
+      }
+      if (this.disposed || !this.authorized || !this.isLatest(snapshot)) return { chapter, cleared: false }
+      // Explicitly close the source generation, but never clear something edited in flight.
+      const removed = await this.remove(snapshot)
+      if (this.disposed || !this.authorized || !this.isLatest(snapshot)) return { chapter, cleared: false }
+      // A confirmed cloud copy is durable even when the source only existed in memory.
+      // If this writer did store a backup, retain the draft until cleanup can be confirmed.
+      if (!removed && this.savedLocal) return { chapter, cleared: false }
+      this.acked = snapshot.editSeq
+      this.savedLocal = undefined
+      this.issue = undefined
+      this.conflict = undefined
+      this.copyAttempt = undefined
+      this.publish()
+      return { chapter, cleared: true }
+    } finally {
+      this.copying = false
+    }
   }
 
   private snapshot(): RecoveryDraft {
@@ -262,11 +318,14 @@ export class ChapterSync {
       baseVersion: this.baseVersion,
       updatedAt: this.latest.updatedAt,
       writerId: this.writerId!,
+      ...(this.conflict && { conflict: this.conflict }),
+      ...(this.copyAttempt && { copyAttempt: this.copyAttempt }),
     }
   }
 
-  private isLatest(snapshot?: { editSeq: number; baseVersion: number }) {
-    return !!snapshot && snapshot.editSeq === this.latest.editSeq && snapshot.baseVersion === this.baseVersion
+  private isLatest(snapshot?: RecoveryDraft) {
+    return !!snapshot && snapshot.editSeq === this.latest.editSeq && snapshot.baseVersion === this.baseVersion &&
+      snapshot.conflict === this.conflict && snapshot.copyAttempt?.id === this.copyAttempt?.id
   }
 
   private publish() {
@@ -284,10 +343,12 @@ export class ChapterSync {
     return result
   }
 
-  private remove(draft: RecoveryDraft) {
+  private remove(draft: RecoveryDraft, explicit = false) {
     return this.queueLocal(async () => {
       try {
-        await this.port.removeDraft(draft)
+        if (explicit && this.port.discardDraft) {
+          if (!await this.port.discardDraft(draft)) return false
+        } else await this.port.removeDraft(draft)
         this.storageFailed = false
         return true
       } catch {
@@ -337,6 +398,19 @@ export class ChapterSync {
 
   private async attempt() {
     const draft = this.uncertain ?? this.snapshot()
+    if (this.port.wasDiscarded) {
+      // Without a lease a library tab can discard an already-backed-up draft while
+      // this editor is offline. An unavailable device store alone must not block cloud saves.
+      const discarded = await this.port.wasDiscarded(draft).catch(() => false)
+      if (this.disposed || !this.canSave()) return false
+      if (discarded) {
+        this.savedLocal = undefined
+        this.storageFailed = true
+        this.conflict = true
+        this.issue = 'conflict'
+        return false
+      }
+    }
     const size = measureBytes(JSON.stringify(draft.content))
     if (draft.editSeq === this.latest.editSeq) this.port.onMeasure(size)
     if (size > CHAPTER_MAX_BYTES || !validateDocument(draft.content) || !normalizeTitle(draft.title)) {
@@ -374,6 +448,10 @@ export class ChapterSync {
     } catch (error) {
       if (this.disposed) return false
       const issue = this.issue = classify(error)
+      if (issue === 'conflict' || issue === 'missing') {
+        this.conflict = true
+        void this.flushLocal()
+      }
       if (issue === 'saveError' || issue === 'session') this.uncertain = draft
       else this.uncertain = undefined
       this.retryAt = undefined

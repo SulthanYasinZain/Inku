@@ -17,7 +17,9 @@ import { editorCopy, type EditorCopy } from './copy'
 import { EditorDialog, RenameDialog } from './EditorDialog'
 import { proseExtensions } from './prose'
 import { ProseSurface, RenameIcon } from './ProseSurface'
-import { listDrafts, readDraft, removeDraft, writeDraft, type RecoveryDraft } from './recovery'
+import { discardDraft, fallbackDraftStore, readDraft, removeDraft, writeDraft, type RecoveryDraft } from './recovery'
+import { acquireChapterLease, watchSessionEditors, type ChapterLease } from './locks'
+import { downloadDraft } from './downloadDraft'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
 
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
@@ -51,8 +53,8 @@ function WritingBar({ title, library, languageSwitch, actions, onBack }: {
 type Intent = { kind: 'library' } | { kind: 'volume' } | { kind: 'switch' | 'reload' | 'chapter'; id: string }
 type Dialog = { kind: 'navigation'; intent: Intent } | { kind: 'renameChapter' } | { kind: 'renameVolume'; volume: VolumeMetadata }
 type WorkIssue = 'loadError' | 'unsupported' | 'volumeError' | 'chapterError' | 'firstChapterError'
-type Activity = 'saving' | 'working' | undefined
-type OpenDocument = { chapter: ChapterDetail; key: number }
+type Activity = 'saving' | 'working' | 'copying' | undefined
+type OpenDocument = { chapter: ChapterDetail; key: number; mode: ChapterLease['mode'] | 'read-only' }
 
 type AuthProps = {
   userId: string
@@ -65,28 +67,30 @@ type AuthProps = {
 }
 type RoomProps = AuthProps & { story: StoryDetail; library: LibraryCopy; text: EditorCopy; languageSwitch: ReactNode }
 
-function ChapterEditor({ sync, text, locked, onMeasure }: {
-  sync: ChapterSync
+function ChapterEditor({ sync, content, text, locked, onMeasure }: {
+  sync: ChapterSync | null
+  content: ProseDocument
   text: EditorCopy
   locked: boolean
   onMeasure: (bytes: number) => void
 }) {
-  const [initial] = useState(() => sync.readContent())
+  const [initial] = useState(() => sync?.readContent() ?? content)
   const editor = useEditor({
     extensions: proseExtensions,
     content: initial.content.length ? initial : DEFAULT_DOC,
     editable: !locked,
     onUpdate: ({ editor }) => {
       const doc = editor.state.doc
-      sync.edit({ read: () => doc.toJSON() as ProseDocument })
+      sync?.edit({ read: () => doc.toJSON() as ProseDocument })
     },
     editorProps: {
-      attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-labelledby': 'chapter-heading', spellcheck: 'true' },
+      attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-labelledby': 'chapter-heading', spellcheck: 'true', 'aria-readonly': String(locked) },
     },
   })
 
   useLayoutEffect(() => {
     editor?.setEditable(!locked, false)
+    if (editor && !editor.isDestroyed) editor.view.dom.setAttribute('aria-readonly', String(locked))
   }, [editor, locked])
 
   useEffect(() => {
@@ -107,7 +111,7 @@ function ChapterEditor({ sync, text, locked, onMeasure }: {
     }
   }, [editor, onMeasure])
 
-  return editor && <ProseSurface editor={editor} text={text} locked={locked} />
+  return editor && <ProseSurface editor={editor} text={text} locked={locked} readOnly={!sync} />
 }
 
 function WritingRoom({ story, userId, access, sessionId, library, text, languageSwitch, onUnauthorized,
@@ -122,6 +126,11 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const [workIssue, setWorkIssue] = useState<{ code: WorkIssue; retry?: Intent }>()
   const [dialog, setDialog] = useState<Dialog>()
   const sync = useRef<ChapterSync | null>(null)
+  const editing = useRef<{ chapterId: string; lease: ChapterLease } | null>(null)
+  const inMemory = useRef(new Map<string, RecoveryDraft>())
+  const resumeChapter = useRef<string>(undefined)
+  const retiring = useRef(Promise.resolve())
+  const [copyNotice, setCopyNotice] = useState<'copyFailed' | 'copyMissing' | 'copyRetained' | 'copySaved'>()
   const lifetime = useRef<AbortController>(null)
   const auth = useRef({ access, sessionId, onUnauthorized })
   const busyRef = useRef(!!story.chapterCount)
@@ -132,6 +141,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const busy = activity !== undefined
   const dirty = syncState?.dirty ?? false
   const saveIssue = syncState?.issue
+  const canEdit = !!sync.current && open?.mode !== 'read-only' && saveIssue !== 'session'
+  const isConflict = saveIssue === 'conflict' || saveIssue === 'missing'
 
   function changeActivity(value: Activity) {
     busyRef.current = value !== undefined
@@ -162,14 +173,14 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
         void (current?.protect() ?? Promise.resolve()).then(() => {
           if (!mount.signal.aborted && auth.current.sessionId === session.sessionId) session.onUnauthorized()
         })
-      }, { ...options, signal })
+      }, { ...options, signal, userId })
     } catch (error) {
       if (error instanceof StoryApiError && error.status === 401 && auth.current.sessionId !== session.sessionId) {
         throw new Error('Session changed during request')
       }
       throw error
     }
-  }, [])
+  }, [userId])
 
   const fetchChapter = useCallback(async (id: string, signal?: AbortSignal) => {
     try {
@@ -185,84 +196,163 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     }
   }, [request, story.id])
 
-  const openChapter = useCallback(async (data: ChapterDetail, signal?: AbortSignal, discardCurrent = false) => {
-    const mount = lifetime.current
-    const key = { userId, storyId: story.id, chapterId: data.id }
-    let recovered: RecoveryDraft | undefined
-    let storageFailed = false
+  const retireChapter = useCallback((remember = false) => {
     const current = sync.current
-    const replacingSameChapter = discardCurrent && current?.chapterId === data.id
+    const held = editing.current
+    if (!current && !held) return retiring.current
+    const draft = remember ? current?.draft() : undefined
+    sync.current = null
+    editing.current = null
+    // Dispose freezes the captured editor state before awaiting the local transaction.
+    const released = (current?.dispose() ?? Promise.resolve(true)).then((protectedDraft) => {
+      if (!protectedDraft && draft) inMemory.current.set(draft.chapterId, draft)
+    }).finally(() => held?.lease.release())
+    retiring.current = released
+    return released
+  }, [])
+
+  const openChapter = useCallback(async (id: string, signal?: AbortSignal, discardCurrent = false) => {
+    const mount = lifetime.current
+    if (!mount || mount.signal.aborted) return false
+    const acquisition = signal ? AbortSignal.any([signal, mount.signal]) : mount.signal
+    const key = { userId, storyId: story.id, chapterId: id }
+    const current = sync.current
+    const currentLease = editing.current
+    const reuse = currentLease?.chapterId === id ? currentLease.lease : undefined
+    const lease = reuse ?? await acquireChapterLease(userId, id, acquisition)
+    const active = () => !acquisition.aborted && auth.current.access === 'active' &&
+      current === sync.current && currentLease === editing.current
+    let installed = false
     try {
-      const draft = replacingSameChapter ? undefined : await readDraft(key)
-      if (draft) {
-        const disposition = recoveryDisposition(data, draft)
-        if (disposition === 'acknowledged') await removeDraft(draft)
-        else if (disposition === 'unsupported') storageFailed = true
-        else recovered = draft
+      if (!active()) return false
+      // Even a takeover must fetch a fresh authenticated server version after obtaining the lock.
+      const data = await fetchChapter(id, acquisition)
+      if (!data || !active()) return false
+      let recovered: RecoveryDraft | undefined
+      const parked = inMemory.current.get(id)
+      let storageFailed = false
+      const replacingSameChapter = discardCurrent && current?.chapterId === id
+      if (lease && !replacingSameChapter) {
+        try {
+          const draft = parked ?? await readDraft(key)
+          if (!active()) return false
+          if (draft) {
+            const disposition = recoveryDisposition(data, draft)
+            if (disposition === 'acknowledged') await removeDraft(draft)
+            else if (disposition === 'unsupported') storageFailed = true
+            else recovered = draft
+          }
+        } catch {
+          storageFailed = true
+        }
       }
-    } catch {
-      storageFailed = true
+      if (!active()) return false
+      if (discardCurrent && current && !await current.discard()) return false
+      if (!active()) return false
+      if (!reuse) {
+        await retireChapter()
+        if (acquisition.aborted || auth.current.access !== 'active') return false
+      } else {
+        await current?.dispose()
+        if (!active()) return false
+      }
+
+      const volumeId = data.volumeId
+      function updateOutline(saved: ChapterSaved, nextTitle: string) {
+        setVolumes((volumes) => volumes.map((volume) => volume.id !== volumeId ? volume : {
+          ...volume,
+          chapters: volume.chapters.map((row) => row.id === saved.id
+            ? { ...row, version: saved.version, updatedAt: saved.updatedAt, title: nextTitle }
+            : row),
+        }))
+      }
+      const next = lease ? new ChapterSync(key, data, {
+        ...(lease.mode === 'unsupported' ? fallbackDraftStore(recovered) : { writeDraft, removeDraft, discardDraft }),
+        put: (body) => request<ChapterSaved>(chapterApi(data.id), { method: 'PUT', body }),
+        get: () => request<ChapterDetail>(chapterApi(data.id)),
+        onChange: setSyncState, onMeasure: setBytes, onSaved: updateOutline,
+      }, { recovered, storageFailed, online: navigator.onLine, inMemory: !!parked && recovered === parked }) : null
+      if (lease) inMemory.current.delete(id)
+      editing.current = lease ? { chapterId: id, lease } : null
+      sync.current = next
+      setSyncState(undefined)
+      setCopyNotice(undefined)
+      setOpen((previous) => ({ chapter: data, key: (previous?.key ?? 0) + 1, mode: lease?.mode ?? 'read-only' }))
+      setTitle(next?.title ?? data.title)
+      setBytes(0)
+      setWorkIssue(undefined)
+      updateOutline(data, data.title)
+      next?.start()
+      onOpened(userId)
+      installed = true
+      return true
+    } finally {
+      if (lease && !reuse && !installed) lease.release()
     }
-    if (!mount || mount.signal.aborted || signal?.aborted || auth.current.access !== 'active' || current !== sync.current) return false
-    if (discardCurrent && current && !await current.discard()) return false
-    if (mount.signal.aborted || signal?.aborted || current !== sync.current) return false
-    sync.current?.dispose()
-    function updateOutline(saved: ChapterSaved, nextTitle: string) {
-      setVolumes((volumes) => volumes.map((volume) => volume.id !== data.volumeId ? volume : {
-        ...volume,
-        chapters: volume.chapters.map((row) => row.id === saved.id
-          ? { ...row, version: saved.version, updatedAt: saved.updatedAt, title: nextTitle }
-          : row),
-      }))
-    }
-    const next = new ChapterSync(key, data, {
-      writeDraft, removeDraft,
-      put: (body) => request<ChapterSaved>(chapterApi(data.id), { method: 'PUT', body }),
-      get: () => request<ChapterDetail>(chapterApi(data.id)),
-      onChange: setSyncState, onMeasure: setBytes, onSaved: updateOutline,
-    }, { recovered, storageFailed, online: navigator.onLine })
-    sync.current = next
-    setOpen((previous) => ({ chapter: data, key: (previous?.key ?? 0) + 1 }))
-    setTitle(next.title)
-    setBytes(0)
-    setWorkIssue(undefined)
-    updateOutline(data, data.title)
-    next.setAuthorized(auth.current.access === 'active')
-    next.start()
-    onOpened(userId)
-    return true
-  }, [onOpened, request, story.id, userId])
+  }, [fetchChapter, onOpened, request, retireChapter, story.id, userId])
 
   useLayoutEffect(() => {
     const abort = new AbortController()
     lifetime.current = abort
     return () => {
       abort.abort()
-      sync.current?.dispose()
-      sync.current = null
+      void retireChapter()
     }
-  }, [])
+  }, [retireChapter])
 
   useEffect(() => {
     const abort = new AbortController()
     async function initialLoad() {
       const chapters = story.volumes.flatMap((volume) => volume.chapters)
       const requested = new URLSearchParams(window.location.search).get('chapter')
-      let id = chapters.find((chapter) => chapter.id === requested)?.id
-      if (!id && chapters.length) {
-        const drafts = await listDrafts(userId).catch(() => [])
-        id = drafts.find((draft) => draft.storyId === story.id && chapters.some((chapter) => chapter.id === draft.chapterId))?.chapterId
-      }
-      if (abort.signal.aborted) return
-      id ??= chapters[0]?.id
-      const data = id && await fetchChapter(id, abort.signal)
-      if (data) await openChapter(data, abort.signal)
+      const id = chapters.find((chapter) => chapter.id === requested)?.id ?? chapters[0]?.id
+      if (id) await openChapter(id, abort.signal)
     }
     void initialLoad().finally(() => {
       if (!abort.signal.aborted) changeActivity(undefined)
     })
     return () => abort.abort()
-  }, [fetchChapter, openChapter, story, userId])
+  }, [openChapter, story])
+
+  useEffect(() => watchSessionEditors(userId, sessionId, async () => {
+    const editor = sync.current
+    if (!editor) return !inMemory.current.size
+    await editor.flush()
+    return await editor.protect() && !inMemory.current.size
+  }, () => {
+    if (auth.current.sessionId !== sessionId) return
+    const session = auth.current
+    resumeChapter.current = sync.current?.chapterId ?? resumeChapter.current
+    auth.current = { ...session, access: 'paused' }
+    sync.current?.setAuthorized(false)
+    void retireChapter(true).finally(session.onUnauthorized)
+  }), [userId, sessionId, retireChapter])
+
+  useLayoutEffect(() => {
+    if (access !== 'locked' || !sync.current) return
+    resumeChapter.current = sync.current.chapterId
+    void retireChapter(true)
+  }, [access, retireChapter])
+
+  useEffect(() => {
+    const id = resumeChapter.current
+    if (access !== 'active' || !id) return
+    const abort = new AbortController()
+    changeActivity('working')
+    void retiring.current.then(async () => {
+      if (abort.signal.aborted) return
+      const restored = await openChapter(id, abort.signal)
+      if (abort.signal.aborted || auth.current.access !== 'active') return
+      resumeChapter.current = undefined
+      if (!restored) {
+        setOpen((previous) => previous && { ...previous, key: previous.key + 1, mode: 'read-only' })
+        setSyncState(undefined)
+      }
+    }).finally(() => {
+      if (!abort.signal.aborted) changeActivity(undefined)
+    })
+    return () => abort.abort()
+  }, [access, sessionId, openChapter])
 
   useLayoutEffect(() => {
     if (open && !dialog && focusChapter.current) {
@@ -273,12 +363,19 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
 
   useEffect(() => {
     function warn(event: BeforeUnloadEvent) {
-      if (leaving.current || !sync.current?.state.dirty) return
-      void sync.current.flushLocal()
+      if (leaving.current || (!sync.current?.state.dirty && !inMemory.current.size)) return
+      void sync.current?.flushLocal()
       event.preventDefault()
       event.returnValue = ''
     }
     function protect() { void sync.current?.flushLocal() }
+    function pageHide(event: PageTransitionEvent) {
+      lifetime.current?.abort()
+      const lease = editing.current?.lease
+      void retireChapter(true)
+      // A cached page can freeze before IndexedDB settles. Don't retain its browser lock.
+      if (event.persisted) lease?.release()
+    }
     function visibility() { if (document.visibilityState === 'hidden') protect() }
     function blur() { if (!busyRef.current) void sync.current?.flush() }
     function connection() { sync.current?.setOnline(navigator.onLine) }
@@ -289,7 +386,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       if (!busyRef.current && !event.repeat && !event.isComposing) void sync.current?.flush()
     }
     window.addEventListener('beforeunload', warn)
-    window.addEventListener('pagehide', protect)
+    window.addEventListener('pagehide', pageHide)
     window.addEventListener('blur', blur)
     window.addEventListener('online', connection)
     window.addEventListener('offline', connection)
@@ -297,14 +394,14 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     document.addEventListener('visibilitychange', visibility)
     return () => {
       window.removeEventListener('beforeunload', warn)
-      window.removeEventListener('pagehide', protect)
+      window.removeEventListener('pagehide', pageHide)
       window.removeEventListener('blur', blur)
       window.removeEventListener('online', connection)
       window.removeEventListener('offline', connection)
       window.removeEventListener('keydown', keydown)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [])
+  }, [retireChapter])
 
   async function appendChapter(volumeId: string) {
     const { chapter } = await request<{ chapter: ChapterMetadata }>(
@@ -338,7 +435,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
           retainPrompt = true
           return
         }
-        leaving.current = true
+        await retireChapter()
+        leaving.current = !inMemory.current.size
         window.location.assign('/')
         return
       }
@@ -374,14 +472,10 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       } else {
         id = intent.id
       }
-      const data = await fetchChapter(id)
-      if (!data) return
       focusChapter.current = true
-      if (await openChapter(data, undefined, mode === 'discard')) {
+      if (await openChapter(id, undefined, mode === 'discard')) {
         setExpanded(false)
-        const url = new URL(window.location.href)
-        url.searchParams.set('chapter', id)
-        window.history.replaceState(null, '', url)
+        rememberChapter(id)
       } else {
         focusChapter.current = false
         retainPrompt = mode === 'discard'
@@ -389,6 +483,56 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     } finally {
       if (mode !== 'flush' && !leaving.current) previous?.hold(false)
       setDialog(retainPrompt && !locked() ? { kind: 'navigation', intent } : undefined)
+      changeActivity(undefined)
+    }
+  }
+
+  function rememberChapter(id: string) {
+    const url = new URL(window.location.href)
+    url.searchParams.set('chapter', id)
+    window.history.replaceState(null, '', url)
+  }
+
+  async function saveConflictCopy() {
+    const editor = sync.current
+    if (!active || !editor || busyRef.current || !isConflict) return
+    const volumeId = active.volumeId
+    changeActivity('copying')
+    setCopyNotice(undefined)
+    try {
+      const result = await editor.saveCopy(text.copySuffix, async (body) => {
+        return (await request<{ chapter: ChapterMetadata }>(
+          `${volumeApi(volumeId)}/chapters/recover`, { method: 'POST', body },
+        )).chapter
+      })
+      if (sync.current !== editor || auth.current.access !== 'active') return
+      if (!result) {
+        setCopyNotice('copyFailed')
+        return
+      }
+      const { chapter } = result
+      setVolumes((current) => current.map((volume) => {
+        if (volume.id !== volumeId || volume.chapters.some((row) => row.id === chapter.id)) return volume
+        return { ...volume, chapters: [...volume.chapters, chapter].sort((a, b) => a.position - b.position),
+          chapterCount: volume.chapterCount + 1 }
+      }))
+      if (!result.cleared) {
+        setCopyNotice('copyRetained')
+        return
+      }
+      focusChapter.current = true
+      rememberChapter(chapter.id)
+      const opened = await openChapter(chapter.id)
+      if (!opened) {
+        focusChapter.current = false
+        await retireChapter()
+        setOpen(undefined)
+        setSyncState(undefined)
+      } else setExpanded(false)
+      setCopyNotice('copySaved')
+    } catch (error) {
+      setCopyNotice(error instanceof StoryApiError && error.status === 404 ? 'copyMissing' : 'copyFailed')
+    } finally {
       changeActivity(undefined)
     }
   }
@@ -447,7 +591,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     </>
   )
 
-  const status = saveIssue === 'session' ? text.sessionEnded : saveIssue === 'conflict' ? text.conflictStatus
+  const status = activity === 'copying' ? text.savingCopy
+    : open?.mode === 'read-only' ? text.readOnly : saveIssue === 'session' ? text.sessionEnded : isConflict ? text.conflictStatus
     : syncState?.saving ? text.saving : saveIssue && !(saveIssue === 'saveError' && syncState?.offline) ? text.notSaved
       : dirty ? syncState?.backedUp ? text.onDevice : text.unsaved : active ? text.saved : ''
   return (
@@ -456,9 +601,9 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
         actions={(
           <>
             <span role="status" className={`writing-status ${detailClass}`}>{status}</span>
-            <button type="button" className={buttonClass} aria-keyshortcuts="Control+S Meta+S"
+            {open?.mode !== 'read-only' && <button type="button" className={buttonClass} aria-keyshortcuts="Control+S Meta+S"
               disabled={!dirty || busy || !!(saveIssue && saveIssue !== 'saveError') || syncState?.offline}
-              onClick={() => void sync.current?.flush()}>{text.save}</button>
+              onClick={() => void sync.current?.flush()}>{text.save}</button>}
           </>
         )} />
       <div className="writing-layout">
@@ -497,7 +642,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
                             onClick={() => { if (chapter.id !== active?.id) requestNavigation({ kind: 'switch', id: chapter.id }) }}>
                             <span aria-hidden="true" className="tabular-nums text-muted">{chapter.position}</span>
                             <bdi className="min-w-0 wrap-anywhere">
-                              {chapter.id === active?.id ? title : chapter.title}
+                              {chapter.id === active?.id && open?.mode !== 'read-only' ? title : chapter.title}
                             </bdi>
                           </button>
                         </li>
@@ -514,13 +659,36 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
           </nav>
         </aside>
         <main className="writing-main">
+          {open?.mode === 'read-only' && (
+            <div className="writing-notice writing-size">
+              <p role="status">{text.lockedElsewhere}</p>
+              {inMemory.current.has(open.chapter.id) && <p role="status" className="mt-2">{text.lockedMemory}</p>}
+              <button type="button" disabled={busy} className={`${quietText} underline underline-offset-4`}
+                onClick={() => requestNavigation({ kind: 'switch', id: open.chapter.id })}>{text.retryEditing}</button>
+            </div>
+          )}
+          {open?.mode === 'unsupported' && <p className="writing-notice writing-size">{text.locksUnavailable}</p>}
           {syncState?.storageFailed && <p role="alert" className="writing-notice">{text.storageFailed}</p>}
+          {copyNotice && <p role={copyNotice === 'copyFailed' || copyNotice === 'copyMissing' ? 'alert' : 'status'} className="writing-notice writing-size">
+            {text[copyNotice]}
+          </p>}
           {saveIssue && (
             <div className="writing-notice">
               <p role="alert">{text[saveIssue]}</p>
-              {saveIssue === 'conflict' && active && (
-                <button type="button" disabled={busy} className={`${quietText} underline underline-offset-4`}
-                  onClick={() => requestNavigation({ kind: 'reload', id: active.id })}>{text.reload}</button>
+              {isConflict && syncState?.offline && <p className="mt-2 text-secondary-ink">{text.copyOffline}</p>}
+              {isConflict && active && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-ink">
+                  <button type="button" className={buttonClass} disabled={busy || syncState?.offline || bytes > CHAPTER_MAX_BYTES}
+                    onClick={() => void saveConflictCopy()}>{activity === 'copying' ? text.savingCopy : text.saveCopy}</button>
+                  <button type="button" className={quietText} onClick={() => {
+                    const draft = sync.current?.draft()
+                    if (draft) downloadDraft(draft)
+                  }}>{text.downloadCopy}</button>
+                  {saveIssue === 'conflict' && <button type="button" disabled={busy} className={quietText}
+                    onClick={() => requestNavigation({ kind: 'reload', id: active.id })}>{text.reload}</button>}
+                  {saveIssue === 'missing' && <button type="button" disabled={busy} className={quietText}
+                    onClick={() => setDialog({ kind: 'navigation', intent: { kind: 'library' } })}>{text.discard}</button>}
+                </div>
               )}
             </div>
           )}
@@ -539,16 +707,17 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
             </p>
           )}
           {open ? (
-            <article className="writing-paper" aria-labelledby="chapter-heading" aria-busy={activity === 'working'}>
+            <article className="writing-paper" aria-labelledby="chapter-heading" aria-busy={activity === 'working' || activity === 'copying'}>
               <div className="writing-chapter-heading">
                 <h2 id="chapter-heading" ref={chapterHeading} tabIndex={-1} className={`min-w-0 wrap-anywhere ${headingClass}`}>
-                  <bdi>{title}</bdi>
+                  <bdi>{open.mode === 'read-only' ? open.chapter.title : title}</bdi>
                 </h2>
-                <button type="button" className={quietClass} aria-haspopup="dialog" disabled={busy}
+                {open.mode !== 'read-only' && <button type="button" className={quietClass} aria-haspopup="dialog" disabled={busy || !canEdit}
                   aria-label={text.renameChapter} title={text.renameChapter}
-                  onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>
+                  onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>}
               </div>
-              <ChapterEditor key={open.key} sync={sync.current!} text={text} locked={busy || saveIssue === 'session'} onMeasure={setBytes} />
+              <ChapterEditor key={open.key} sync={sync.current} content={open.chapter.content} text={text}
+                locked={busy || !canEdit} onMeasure={setBytes} />
             </article>
           ) : busy ? (
             <p role="status" className={`writing-empty ${detailClass}`}>{text.loading}</p>
@@ -563,7 +732,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       </div>
       {dialog?.kind === 'navigation' && (
         <EditorDialog locked={busy} onClose={() => setDialog(undefined)}
-          title={dialog.intent.kind === 'reload' ? text.reload : dirty ? text.leaveHeading : text.saved}
+          title={dialog.intent.kind === 'reload' ? text.reloadPrompt : dirty ? text.leaveHeading : text.saved}
           body={dialog.intent.kind === 'reload' ? text.reloadBody : dirty ? text.leaveBody : undefined}>
           {syncState?.storageFailed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.storageFailed}</p>}
           {saveIssue && dialog.intent.kind !== 'reload' && <p className={`mt-3 ${detailClass}`}>{text[saveIssue]}</p>}
@@ -618,7 +787,7 @@ export default function WritingWorkspace({ id, language, languageSwitch, ...auth
   language: Language
   languageSwitch: ReactNode
 }) {
-  const { resource, reload } = useStoryResource<{ story: StoryDetail }>(storiesApi(id), auth.onUnauthorized)
+  const { resource, reload } = useStoryResource<{ story: StoryDetail }>(storiesApi(id), auth.onUnauthorized, auth.userId)
   const library = libraryCopy[language]
   if (resource.status === 'ready') {
     return <WritingRoom {...auth} story={resource.data.story} library={library} text={editorCopy[language]}

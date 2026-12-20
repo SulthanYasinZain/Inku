@@ -66,7 +66,12 @@ export const requireSession: MiddlewareHandler<ApiEnv> = async (c, next) => {
     headers: c.req.raw.headers,
     query: { disableRefresh: true },
   })
-  if (!session) return apiError(c, 'UNAUTHENTICATED')
+  // A tab can outlive the account in the shared cookie jar. This is a precondition,
+  // never a source of identity: ownership still comes only from the session.
+  const expectedUser = c.req.header('X-Inku-User')
+  if (!session || (expectedUser !== undefined && expectedUser !== session.user.id)) {
+    return apiError(c, 'UNAUTHENTICATED')
+  }
   c.set('userId', session.user.id)
   await next()
 }
