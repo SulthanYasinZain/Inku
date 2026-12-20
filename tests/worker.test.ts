@@ -3,7 +3,11 @@ import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
-import { STORY_COVER_COLORS, type StoryDetail, type StoryList } from '../shared/contracts'
+import {
+  STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved,
+  type StoryDetail, type StoryList, type VolumeMetadata,
+} from '../shared/contracts'
+import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes } from '../shared/document'
 import { createAuth, type AuthEnv } from '../worker/auth'
 import app from '../worker/index'
 
@@ -27,17 +31,21 @@ async function writer(email = `${crypto.randomUUID()}@example.test`) {
   }
 }
 
-function stories(path = '', method = 'GET', cookie?: string, body?: unknown) {
+function api(path: string, method = 'GET', cookie?: string, body?: unknown) {
   const headers = new Headers({ origin })
   if (cookie) headers.set('cookie', cookie)
   if (body !== undefined) headers.set('content-type', 'application/json')
-  return app.request(`${origin}/api/stories${path}`, { method, headers, body: JSON.stringify(body) }, env)
+  return app.request(`${origin}/api${path}`, { method, headers, body: JSON.stringify(body) }, env)
 }
 
-async function expectError(response: Response, status: number, code: string) {
+function stories(path = '', method = 'GET', cookie?: string, body?: unknown) {
+  return api(`/stories${path}`, method, cookie, body)
+}
+
+async function expectError(response: Response, status: number, code: string, details = {}) {
   expect(response.status).toBe(status)
   expect(response.headers.get('Cache-Control')).toBe(noStore)
-  expect(await response.json()).toEqual({ error: { code, requestId: expect.any(String) } })
+  expect(await response.json()).toEqual({ error: { code, requestId: expect.any(String), ...details } })
 }
 
 async function readJson<T>(response: Response) {
@@ -206,8 +214,9 @@ describe('private stories', () => {
     const metadata = { id: expect.any(String), createdAt: timestamp, updatedAt: timestamp }
     expect(story).toEqual({
       ...metadata, title: 'Untitled', coverColor: 'stone', slot: 1,
+      volumeCount: 1, chapterCount: 1,
       volumes: [{
-        ...metadata, title: 'Volume 1', position: 1,
+        ...metadata, title: 'Volume 1', position: 1, chapterCount: 1,
         chapters: [{ ...metadata, title: 'Chapter 1', position: 1, version: 1, schemaVersion: 1 }],
       }],
     })
@@ -227,6 +236,8 @@ describe('private stories', () => {
     const outlined = await readStory(detail)
     expect(outlined.coverColor).toBe('stone')
     expect(outlined.volumes.map((volume) => volume.position)).toEqual([1, 2])
+    expect(outlined).toMatchObject({ volumeCount: 2, chapterCount: 2 })
+    expect(outlined.volumes.map((volume) => volume.chapterCount)).toEqual([2, 0])
     expect(outlined.volumes[0].chapters.map((chapter) => chapter.position)).toEqual([1, 2])
     expect(outlined.volumes[0].chapters[0]).toEqual(chapter)
     expect(JSON.stringify(outlined)).not.toMatch(/content|user_id/)
@@ -431,5 +442,160 @@ describe('private stories', () => {
     await expectError(await app.request(path, {
       method: 'DELETE', headers: { cookie },
     }, env), 403, 'FORBIDDEN_ORIGIN')
+  })
+})
+
+describe('private writing hierarchy', () => {
+  async function fixture() {
+    const { cookie } = await writer()
+    const story = await readStory(await stories('', 'POST', cookie, {}))
+    const [volume] = story.volumes
+    const [chapter] = volume.chapters
+    return {
+      cookie, story, volume, chapter, volumesPath: `/stories/${story.id}/volumes`,
+      volumePath: `/volumes/${volume.id}`, chapterPath: `/chapters/${chapter.id}`,
+    }
+  }
+
+  it('requires a session and hides every hierarchy route from another account', async () => {
+    const f = await fixture()
+    const other = await writer()
+    for (const [path, method, body] of [
+      [f.volumesPath, 'POST', {}],
+      [f.volumePath, 'PATCH', { title: 'Not mine' }],
+      [`${f.volumePath}/chapters`, 'POST', {}],
+      [f.chapterPath, 'GET', undefined],
+      [f.chapterPath, 'PUT', { version: 1, content: DEFAULT_DOC }],
+      [f.chapterPath, 'PUT', { version: 9, content: DEFAULT_DOC }],
+    ] as const) {
+      await expectError(await api(path, method, undefined, body), 401, 'UNAUTHENTICATED')
+      await expectError(await api(path, method, other.cookie, body), 404, 'NOT_FOUND')
+    }
+    expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+  })
+
+  it('appends both levels at MAX(position) + 1, even with gaps and concurrent requests, and renames volumes', async () => {
+    const f = await fixture()
+    await env.DB.prepare('UPDATE volumes SET position = 4 WHERE id = ?').bind(f.volume.id).run()
+    await env.DB.prepare('UPDATE chapters SET position = 4 WHERE id = ?').bind(f.chapter.id).run()
+    const createVolumes = await Promise.all(Array.from({ length: 3 }, () => api(f.volumesPath, 'POST', f.cookie, {})))
+    const created = await Promise.all(createVolumes.map(async (response) => {
+      expect(response.status).toBe(201)
+      expect(response.headers.get('Cache-Control')).toBe(noStore)
+      return (await readJson<{ volume: VolumeMetadata }>(response)).volume
+    }))
+    expect(created.map((v) => v.position).sort()).toEqual([5, 6, 7])
+    expect(created.every((v) => v.title === `Volume ${v.position}`)).toBe(true)
+
+    const chapterResponses = await Promise.all([{}, { title: '  Pagi  ' }, {}]
+      .map((body) => api(`${f.volumePath}/chapters`, 'POST', f.cookie, body)))
+    const chapters = await Promise.all(chapterResponses.map(async (response) => {
+      expect(response.status).toBe(201)
+      expect(response.headers.get('Cache-Control')).toBe(noStore)
+      return (await readJson<{ chapter: ChapterMetadata }>(response)).chapter
+    }))
+    expect(chapters.map((row) => row.position).sort()).toEqual([5, 6, 7])
+    expect(chapters.map((row, i) => row.title === (i === 1 ? 'Pagi' : `Chapter ${row.position}`))).toEqual([true, true, true])
+    const renamed = await api(f.volumePath, 'PATCH', f.cookie, { title: '  Sebelum fajar ' })
+    expect(renamed.status).toBe(200)
+    expect(renamed.headers.get('Cache-Control')).toBe(noStore)
+    const outline = await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))
+    expect(outline).toMatchObject({ volumeCount: 4, chapterCount: 4 })
+    expect(outline.volumes.map((row) => row.position)).toEqual([4, 5, 6, 7])
+    expect(outline.volumes[0]).toMatchObject({ title: 'Sebelum fajar', chapterCount: 4 })
+    expect(outline.volumes[0].chapters.map((row) => row.position)).toEqual([4, 5, 6, 7])
+    expect(JSON.stringify(outline)).not.toMatch(/content|user_id/)
+
+    const deleted = await stories(`/${f.story.id}`, 'DELETE', f.cookie)
+    expect(deleted.status).toBe(204)
+    await expectError(await api(`/chapters/${chapters[1].id}`, 'GET', f.cookie), 404, 'NOT_FOUND')
+    expect(await env.DB.prepare('SELECT id FROM volumes WHERE story_id = ?').bind(f.story.id).first()).toBeNull()
+  })
+
+  it('lazy-loads parsed chapter JSON and allows exactly one save for a version', async () => {
+    const f = await fixture()
+    const initial = await api(f.chapterPath, 'GET', f.cookie)
+    expect(initial.status).toBe(200)
+    expect(initial.headers.get('Cache-Control')).toBe(noStore)
+    const { createdAt: _createdAt, ...chapter } = f.chapter
+    expect(await initial.json()).toEqual({ ...chapter, storyId: f.story.id, volumeId: f.volume.id, content: DEFAULT_DOC })
+    const content = {
+      type: 'doc', content: [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Fajar 🪶' }] }],
+    }
+    const responses = await Promise.all(Array.from({ length: 3 }, () =>
+      api(f.chapterPath, 'PUT', f.cookie, { version: 1, schemaVersion: 1, title: '  Sunrise  ', content })))
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409, 409])
+    const success = responses.find((r) => r.ok)!
+    expect(success.headers.get('Cache-Control')).toBe(noStore)
+    const saved = await readJson<ChapterSaved>(success)
+    expect(saved).toEqual({ id: f.chapter.id, version: 2, updatedAt: expect.any(Number) })
+    for (const response of responses.filter((r) => !r.ok)) {
+      await expectError(response, 409, 'VERSION_CONFLICT', { currentVersion: 2 })
+    }
+    const stored = await readJson<ChapterDetail>(await api(f.chapterPath, 'GET', f.cookie))
+    expect(stored).toEqual({ ...chapter, ...saved, title: 'Sunrise', storyId: f.story.id, volumeId: f.volume.id, content })
+    const outlined = await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))
+    expect(outlined.volumes[0].chapters[0]).toEqual({ ...f.chapter, ...saved, title: 'Sunrise' })
+    expect(JSON.stringify(outlined)).not.toContain('Fajar')
+  })
+
+  it('enforces separate UTF-8 chapter and streamed request limits at their inclusive boundaries', async () => {
+    const f = await fixture()
+    function withText(text: string) {
+      return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+    }
+    const available = CHAPTER_MAX_BYTES - measureBytes(JSON.stringify(withText('')))
+    const prose = '界'.repeat(Math.floor(available / 3)) + 'a'.repeat(available % 3)
+    const content = withText(prose)
+    expect(measureBytes(JSON.stringify(content))).toBe(CHAPTER_MAX_BYTES)
+    const tooLarge = { version: 1, content: withText(prose + 'a') }
+    await expectError(await api(f.chapterPath, 'PUT', f.cookie, tooLarge), 413, 'CHAPTER_TOO_LARGE')
+    expect((await api(f.chapterPath, 'PUT', f.cookie, { version: 1, content })).status).toBe(200)
+
+    const versionTwo = JSON.stringify({ version: 2, content: DEFAULT_DOC })
+    const encoder = new TextEncoder()
+    const exact = encoder.encode(' '.repeat(600_000 - versionTwo.length) + versionTwo)
+    const headers = { cookie: f.cookie, origin, 'content-type': 'application/json' }
+    const url = `${origin}/api${f.chapterPath}`
+    const over = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(exact); controller.enqueue(encoder.encode(' ')); controller.close() },
+    })
+    const init = { method: 'PUT', headers, duplex: 'half' } as const
+    await expectError(await app.request(url, { ...init, body: over }, env), 413, 'TOO_LARGE')
+    const accepted = await app.request(url, { ...init, body: exact }, env)
+    expect(accepted.status).toBe(200)
+    expect(await accepted.json()).toMatchObject({ version: 3 })
+    expect(await (await api(f.chapterPath, 'GET', f.cookie)).json()).toMatchObject({ title: 'Chapter 1' })
+  })
+
+  it('validates method-specific JSON, titles, schema versions and origin before writing', async () => {
+    const f = await fixture()
+    for (const [path, method] of [
+      [f.volumesPath, 'POST'], [f.volumePath, 'PATCH'], [`${f.volumePath}/chapters`, 'POST'],
+    ]) {
+      for (const body of [{ title: ' ' }, { title: null }, { title: 'x'.repeat(201) }, [], undefined]) {
+        await expectError(await api(path, method, f.cookie, body), 400, 'VALIDATION')
+      }
+    }
+    const existing = { version: 1, content: DEFAULT_DOC }
+    for (const invalid of [
+      {}, { ...existing, version: 0 }, { ...existing, version: 1.5 },
+      { ...existing, schemaVersion: 2 }, { ...existing, schemaVersion: null },
+      { ...existing, title: null }, { ...existing, content: { type: 'doc', content: [{ type: 'codeBlock' }] } },
+    ]) {
+      await expectError(await api(f.chapterPath, 'PUT', f.cookie, invalid), 400, 'VALIDATION')
+    }
+    const url = `${origin}/api${f.chapterPath}`
+    const headers = { cookie: f.cookie, origin, 'content-type': 'application/json' }
+    await expectError(await app.request(url, {
+      method: 'PUT', headers: { ...headers, origin: origin + '.example.test' }, body: JSON.stringify(existing),
+    }, env), 403, 'FORBIDDEN_ORIGIN')
+    await expectError(await app.request(url, {
+      method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify(existing),
+    }, env), 400, 'VALIDATION')
+    await expectError(await app.request(url, {
+      method: 'PUT', headers, body: Uint8Array.of(0xff),
+    }, env), 400, 'VALIDATION')
+    expect(await (await api(f.chapterPath, 'GET', f.cookie)).json()).toMatchObject({ version: 1 })
   })
 })

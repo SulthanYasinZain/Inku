@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { StoryDetail, StoryList, StoryMetadata, StorySummary } from '../../shared/contracts'
 import { signOut } from '../auth/auth-client'
 import type { Language } from '../i18n'
@@ -9,6 +9,7 @@ import { libraryCopy, type LibraryCopy } from './copy'
 import { StoryDialog } from './StoryDialog'
 
 const workspaceClass = 'mx-auto w-full max-w-4xl px-5 sm:px-8'
+const WritingWorkspace = lazy(() => import('../editor/WritingWorkspace'))
 
 function Library({ text, language, onUnauthorized }: {
   text: LibraryCopy
@@ -133,43 +134,6 @@ function LoadError({ message, retry, onRetry }: { message: string; retry: string
   )
 }
 
-function StoryOutline({ id, text, onUnauthorized }: {
-  id: string
-  text: LibraryCopy
-  onUnauthorized: () => void
-}) {
-  const { resource, reload } = useStoryResource<{ story: StoryDetail }>(storiesApi(id), onUnauthorized)
-  return (
-    <main className={`${workspaceClass} pt-6 pb-16 sm:pt-10`}>
-      <a href="/" className={`${quietClass} text-sm underline underline-offset-4`}>{text.back}</a>
-      {resource.status === 'loading' && <h1 role="status" className={`mt-6 ${headingClass}`}>{text.loadOutline}</h1>}
-      {resource.status === 'error' && (
-        resource.notFound ? <h1 className={`mt-6 ${headingClass}`}>{text.notFound}</h1>
-          : <LoadError message={text.outlineError} retry={text.retry} onRetry={reload} />
-      )}
-      {resource.status === 'ready' && (
-        <>
-          <h1 className={`mt-5 wrap-anywhere ${headingClass}`}><bdi>{resource.data.story.title}</bdi></h1>
-          <p className={`mt-2 ${detailClass}`}>{text.editorPending}</p>
-          <section aria-labelledby="outline-heading" className="mt-8 border-t border-hairline pt-6">
-            <h2 id="outline-heading" className="text-sm font-semibold">{text.outline}</h2>
-            <ol className="mt-2 divide-y divide-hairline" role="list">
-              {resource.data.story.volumes.map((volume) => (
-                <li key={volume.id} className="py-4">
-                  <h3 className="wrap-anywhere font-serif text-xl"><bdi>{volume.title}</bdi></h3>
-                  <ol className="mt-2 list-decimal space-y-1 pl-6 text-secondary-ink">
-                    {volume.chapters.map((chapter) => <li key={chapter.id} className="wrap-anywhere"><bdi>{chapter.title}</bdi></li>)}
-                  </ol>
-                </li>
-              ))}
-            </ol>
-          </section>
-        </>
-      )}
-    </main>
-  )
-}
-
 export function Workspace({ language, email, languageSwitch, storyId, onUnauthorized }: {
   language: Language
   email: string
@@ -204,6 +168,18 @@ export function Workspace({ language, email, languageSwitch, storyId, onUnauthor
     }
   }
 
+  if (storyId) return (
+    <Suspense fallback={(
+      <main className={`${workspaceClass} py-6`}>
+        <a href="/" className={`${quietClass} px-2 text-sm underline underline-offset-4`}>{text.back}</a>
+        <p role="status" className={`mt-4 ${detailClass}`}>{text.loadOutline}</p>
+      </main>
+    )}>
+      <WritingWorkspace key={storyId} id={storyId} language={language} languageSwitch={languageSwitch}
+        onUnauthorized={onUnauthorized} />
+    </Suspense>
+  )
+
   return (
     <div className="min-h-svh">
       <header className="border-b border-hairline bg-surface">
@@ -219,9 +195,7 @@ export function Workspace({ language, email, languageSwitch, storyId, onUnauthor
           {failed && <p role="alert" className={`w-full sm:text-right ${detailClass}`}>{text.signOutError}</p>}
         </div>
       </header>
-      {storyId
-        ? <StoryOutline id={storyId} text={text} onUnauthorized={onUnauthorized} />
-        : <Library text={text} language={language} onUnauthorized={onUnauthorized} />}
+      <Library text={text} language={language} onUnauthorized={onUnauthorized} />
     </div>
   )
 }

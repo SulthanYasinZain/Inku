@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { apiError, type ApiEnv } from './api'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
+import chapters from './chapters'
 import stories from './stories'
 
 const app = new Hono<ApiEnv>()
@@ -23,6 +24,7 @@ app.all(`${AUTH_BASE_PATH}/*`, async (c) => {
 
 app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
 app.route('/', stories)
+app.route('/', chapters)
 
 app.notFound((c) => apiError(c, 'NOT_FOUND'))
 app.onError((_error, c) => apiError(c, 'DEPENDENCY_UNAVAILABLE'))

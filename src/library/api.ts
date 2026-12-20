@@ -1,6 +1,4 @@
 import { useEffect, useState } from 'react'
-import type { StoryChanges } from '../../shared/contracts'
-
 const storyRoute = /^\/stories\/([a-z0-9-]+)\/?$/i
 
 export function readStoryId(pathname: string) {
@@ -24,7 +22,7 @@ export class StoryApiError extends Error {
 export async function requestStoryApi<T>(
   path: string,
   onUnauthorized: () => void,
-  options: { method?: 'POST' | 'PATCH' | 'DELETE'; body?: StoryChanges; signal?: AbortSignal } = {},
+  options: { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: object; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { method, body, signal } = options
   const response = await fetch(path, {

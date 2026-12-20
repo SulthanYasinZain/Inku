@@ -43,10 +43,11 @@ Routes:
 - GET /api/health
 - ALL /api/auth/* (Better Auth)
 - GET, POST /api/stories; GET, PATCH, DELETE /api/stories/:id
-- GET, POST /api/stories/:id/volumes; PATCH /api/volumes/:id
-- GET, POST /api/volumes/:id/chapters; GET, PUT /api/chapters/:id
-- GET /api/stories/:id/export (cursor-paginated, 4 chapters/request)
-- POST /api/ai/continue
+- POST /api/stories/:id/volumes; PATCH /api/volumes/:id
+- POST /api/volumes/:id/chapters; GET, PUT /api/chapters/:id
+- Planned: GET /api/stories/:id/export (cursor-paginated, 4 chapters/request); POST /api/ai/continue
+
+Read the ordered outline (including counts and chapter versions) from GET /api/stories/:id; it never includes content. Volume and chapter creation are separate append operations. The workspace creates the first chapter after creating a volume; if the second request fails, it keeps the volume and offers Add chapter again.
 
 Error shape: {"error":{"code":"...","requestId":"...", ...}}. Codes: 400 invalid, 401 session, 403 origin/account, 404 missing/unowned, 409 conflict/capacity/stale, 413 too large, 429 quota, 502 bad inference, 503 dependency unavailable.
 
@@ -62,7 +63,9 @@ Better Auth with database: env.DB, baseURL env.BETTER_AUTH_URL, basePath /api/au
 
 ## Sync and concurrency
 
-Per chapter: baseVersion, editSeq, ackedSeq, in-flight request. Local recovery write after 300ms idle; cloud save after 3s idle with >=15s between routine saves; one in-flight write per chapter; flush on blur/navigation/AI/sign-out; pagehide persists locally only. PUT /api/chapters/:id {version, schemaVersion, title, content}; conditional UPDATE ... RETURNING; 409 on mismatch; reload server snapshot before declaring conflict. Recovery on conflict = labeled copy offering .txt export or new chapter; never overwrite, never create a 6th story. Web Locks key `inku:edit:<userId>:<chapterId>` (one editable tab); BroadcastChannel `inku:session:<userId>` events without content. IndexedDB keys scoped by userId. Visible states: Saving, Saved to account, Saved on device, Sync failed, Conflict copy.
+Milestones 4–5 ship manual saving only: Save or Ctrl/Cmd+S writes the active chapter and its title. On chapter switch, creation or return to the library, a dirty draft prompts for Save and continue, Discard or Cancel. Switching waits for a successful save if requested; a failed load leaves the previous draft open. Browser refresh/close uses the browser’s unsaved-change warning. A 409 leaves the local text in the editor and lets the writer explicitly reload the server version; reload replaces the local draft only after a successful fetch. There’s no durable draft recovery yet.
+
+Planned sync: per chapter, baseVersion, editSeq, ackedSeq and one in-flight request. Local recovery write after 300ms idle; cloud save after 3s idle with >=15s between routine saves; flush on blur/navigation/AI/sign-out; pagehide persists locally only. PUT /api/chapters/:id {version, schemaVersion, title, content} already uses conditional UPDATE ... RETURNING and returns 409 on mismatch. Planned conflict recovery: a labeled copy offering .txt export or new chapter; never overwrite, never create a 6th story. Web Locks key `inku:edit:<userId>:<chapterId>` (one editable tab); BroadcastChannel `inku:session:<userId>` events without content. IndexedDB keys scoped by userId. Visible states: Saving, Saved to account, Saved on device, Sync failed, Conflict copy.
 
 ## AI grounding
 

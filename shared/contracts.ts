@@ -1,8 +1,16 @@
+import type { ProseDocument } from './document'
+
 export const STORY_LIMIT = 5
 export const STORY_TITLE_LIMIT = 200
 export const STORY_COVER_COLORS = ['stone', 'oxblood', 'forest', 'navy', 'ochre', 'plum', 'teal', 'charcoal'] as const
 
 export type StoryCoverColor = (typeof STORY_COVER_COLORS)[number]
+
+export function normalizeTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return
+  const title = value.trim()
+  if (title && Array.from(title).length <= STORY_TITLE_LIMIT) return title
+}
 
 export interface StoryChanges {
   title?: string
@@ -39,12 +47,31 @@ export interface VolumeMetadata {
   title: string
   createdAt: number
   updatedAt: number
+}
+
+export interface VolumeOutline extends VolumeMetadata {
+  chapterCount: number
   chapters: ChapterMetadata[]
 }
 
-export interface StoryDetail extends StoryMetadata {
-  volumes: VolumeMetadata[]
+export interface StoryDetail extends StorySummary {
+  volumes: VolumeOutline[]
 }
+
+export interface ChapterDetail extends Omit<ChapterMetadata, 'createdAt'> {
+  storyId: string
+  volumeId: string
+  content: ProseDocument
+}
+
+export interface ChapterWrite {
+  version: number
+  schemaVersion?: number
+  title?: string
+  content: ProseDocument
+}
+
+export type ChapterSaved = Pick<ChapterMetadata, 'id' | 'version' | 'updatedAt'>
 
 export interface StoryList {
   stories: StorySummary[]

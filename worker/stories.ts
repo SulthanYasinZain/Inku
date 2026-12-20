@@ -1,89 +1,30 @@
-import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import { Hono, type Context } from 'hono'
 import {
-  STORY_COVER_COLORS, STORY_LIMIT, STORY_TITLE_LIMIT, type ChapterMetadata, type StoryChanges,
-  type StoryCoverColor, type StoryMetadata, type StorySummary, type VolumeMetadata,
+  normalizeTitle, STORY_COVER_COLORS, STORY_LIMIT, type ChapterMetadata, type StoryChanges,
+  type StoryCoverColor, type StoryMetadata, type StorySummary, type VolumeMetadata, type VolumeOutline,
 } from '../shared/contracts'
-import { apiError, type ApiEnv } from './api'
-import { createAuth } from './auth'
+import { DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION } from '../shared/document'
+import { apiError, hasJsonType, mutation, readJsonObject, requireSession, uuid, type ApiEnv } from './api'
 
 const routes = new Hono<ApiEnv>()
-const bodyLimit = 16 * 1024
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const storyFields = 'id, title, cover_color AS coverColor, slot, created_at AS createdAt, updated_at AS updatedAt'
-const emptyChapter = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] })
-
-const checkOrigin: MiddlewareHandler<ApiEnv> = async (c, next) => {
-  if (c.req.header('Origin') !== new URL(c.env.BETTER_AUTH_URL).origin) {
-    return apiError(c, 'FORBIDDEN_ORIGIN')
-  }
-  await next()
-}
-
-const limitBody: MiddlewareHandler<ApiEnv> = async (c, next) => {
-  // Bound the bytes read even without a Content-Length header.
-  const reader = c.req.raw.body?.getReader()
-  if (reader) {
-    const bytes = new Uint8Array(bodyLimit)
-    let size = 0
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (size + value.byteLength > bodyLimit) {
-          void reader.cancel().catch(() => {})
-          return apiError(c, 'TOO_LARGE')
-        }
-        bytes.set(value, size)
-        size += value.byteLength
-      }
-    } catch {
-      return apiError(c, 'VALIDATION')
-    } finally {
-      reader.releaseLock()
-    }
-    c.set('mutationBody', bytes.subarray(0, size))
-  }
-  await next()
-}
-
-const requireSession: MiddlewareHandler<ApiEnv> = async (c, next) => {
-  // The Better Auth session endpoint handles refreshing the browser cookie.
-  const session = await createAuth(c.env).api.getSession({
-    headers: c.req.raw.headers,
-    query: { disableRefresh: true },
-  })
-  if (!session) return apiError(c, 'UNAUTHENTICATED')
-  c.set('userId', session.user.id)
-  await next()
-}
-
-function hasJsonType(c: Context<ApiEnv>) {
-  return c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase() === 'application/json'
-}
+const emptyChapter = JSON.stringify(DEFAULT_DOC)
 
 function readChanges(c: Context<ApiEnv>): StoryChanges | undefined {
-  if (!hasJsonType(c) || !c.var.mutationBody) return
-  try {
-    const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(c.var.mutationBody))
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return
-    const changes: StoryChanges = {}
-    if ('title' in body) {
-      if (typeof body.title !== 'string') return
-      const title = body.title.trim()
-      if (!title || Array.from(title).length > STORY_TITLE_LIMIT) return
-      changes.title = title
-    }
-    if ('coverColor' in body) {
-      if (typeof body.coverColor !== 'string' || !STORY_COVER_COLORS.includes(body.coverColor as StoryCoverColor)) return
-      changes.coverColor = body.coverColor as StoryCoverColor
-    }
-    return changes
-  } catch {
-    // Malformed JSON and invalid UTF-8 use the same validation response.
+  const body = readJsonObject(c)
+  if (!body) return
+  const changes: StoryChanges = {}
+  if ('title' in body) {
+    const title = normalizeTitle(body.title)
+    if (!title) return
+    changes.title = title
   }
+  if ('coverColor' in body) {
+    if (typeof body.coverColor !== 'string' || !STORY_COVER_COLORS.includes(body.coverColor as StoryCoverColor)) return
+    changes.coverColor = body.coverColor as StoryCoverColor
+  }
+  return changes
 }
-
-const mutation = [checkOrigin, limitBody, requireSession] as const
 
 routes.get('/api/stories', requireSession, async (c) => {
   const { results: stories } = await c.env.DB.prepare(`
@@ -96,7 +37,7 @@ routes.get('/api/stories', requireSession, async (c) => {
   return c.json({ stories, limit: STORY_LIMIT })
 })
 
-routes.post('/api/stories', ...mutation, async (c) => {
+routes.post('/api/stories', ...mutation(), async (c) => {
   const changes = readChanges(c)
   if (!changes) return apiError(c, 'VALIDATION')
 
@@ -104,11 +45,11 @@ routes.post('/api/stories', ...mutation, async (c) => {
   const userId = c.var.userId
   const [storyId, volumeId, chapterId] = Array.from({ length: 3 }, () => crypto.randomUUID())
   const now = Date.now()
-  const volume: Omit<VolumeMetadata, 'chapters'> = {
+  const volume: VolumeMetadata = {
     id: volumeId, position: 1, title: 'Volume 1', createdAt: now, updatedAt: now,
   }
   const chapter: ChapterMetadata = {
-    id: chapterId, position: 1, title: 'Chapter 1', schemaVersion: 1, version: 1,
+    id: chapterId, position: 1, title: 'Chapter 1', schemaVersion: DOCUMENT_SCHEMA_VERSION, version: 1,
     createdAt: now, updatedAt: now,
   }
 
@@ -136,7 +77,9 @@ routes.post('/api/stories', ...mutation, async (c) => {
   ])
   const story = created.results[0]
   if (!story) return apiError(c, 'STORY_LIMIT')
-  return c.json({ story: { ...story, volumes: [{ ...volume, chapters: [chapter] }] } }, 201)
+  return c.json({
+    story: { ...story, volumeCount: 1, chapterCount: 1, volumes: [{ ...volume, chapterCount: 1, chapters: [chapter] }] },
+  }, 201)
 })
 
 routes.get('/api/stories/:id', requireSession, async (c) => {
@@ -145,7 +88,7 @@ routes.get('/api/stories/:id', requireSession, async (c) => {
   const { DB } = c.env
   const userId = c.var.userId
   const [storyResult, volumeResult, chapterResult] = await DB.batch<
-    StoryMetadata | Omit<VolumeMetadata, 'chapters'> | (ChapterMetadata & { volumeId: string })
+    StoryMetadata | VolumeMetadata | (ChapterMetadata & { volumeId: string })
   >([
     DB.prepare(`SELECT ${storyFields} FROM stories WHERE id = ? AND user_id = ?`).bind(id, userId),
     DB.prepare(`
@@ -157,21 +100,25 @@ routes.get('/api/stories/:id', requireSession, async (c) => {
       SELECT c.id, c.title, c.position, c.schema_version AS schemaVersion, c.version,
         c.created_at AS createdAt, c.updated_at AS updatedAt, c.volume_id AS volumeId
       FROM chapters c JOIN volumes v ON v.id = c.volume_id JOIN stories s ON s.id = v.story_id
-      WHERE s.id = ? AND s.user_id = ? ORDER BY c.position
+      WHERE s.id = ? AND s.user_id = ? ORDER BY v.position, c.position
     `).bind(id, userId),
   ])
   const story = storyResult.results[0] as StoryMetadata | undefined
   if (!story) return apiError(c, 'NOT_FOUND')
-  const volumes = (volumeResult.results as Omit<VolumeMetadata, 'chapters'>[])
-    .map((volume): VolumeMetadata => ({ ...volume, chapters: [] }))
+  const volumes = (volumeResult.results as VolumeMetadata[])
+    .map((volume): VolumeOutline => ({ ...volume, chapterCount: 0, chapters: [] }))
   const byId = new Map(volumes.map((volume) => [volume.id, volume]))
   for (const { volumeId, ...chapter } of chapterResult.results as (ChapterMetadata & { volumeId: string })[]) {
-    byId.get(volumeId)?.chapters.push(chapter)
+    const volume = byId.get(volumeId)
+    if (volume) {
+      volume.chapters.push(chapter)
+      volume.chapterCount++
+    }
   }
-  return c.json({ story: { ...story, volumes } })
+  return c.json({ story: { ...story, volumeCount: volumes.length, chapterCount: chapterResult.results.length, volumes } })
 })
 
-routes.patch('/api/stories/:id', ...mutation, async (c) => {
+routes.patch('/api/stories/:id', ...mutation(), async (c) => {
   const id = c.req.param('id')
   if (!uuid.test(id)) return apiError(c, 'NOT_FOUND')
   const changes = readChanges(c)
@@ -184,7 +131,7 @@ routes.patch('/api/stories/:id', ...mutation, async (c) => {
   return c.json({ story })
 })
 
-routes.delete('/api/stories/:id', ...mutation, async (c) => {
+routes.delete('/api/stories/:id', ...mutation(), async (c) => {
   const id = c.req.param('id')
   if (!uuid.test(id)) return apiError(c, 'NOT_FOUND')
   // DELETE needs no body. If one is sent, the same size and media type rules apply.
