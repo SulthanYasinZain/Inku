@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { StoryDetail, StoryList, StoryMetadata, StorySummary } from '../../shared/contracts'
 import { signOut } from '../auth/auth-client'
+import { EditorDialog } from '../editor/EditorDialog'
+import { listDrafts, removeDraft, type RecoveryDraft } from '../editor/recovery'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, headingClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError, storyHref, useStoryResource } from './api'
@@ -10,6 +12,7 @@ import { StoryDialog } from './StoryDialog'
 
 const workspaceClass = 'mx-auto w-full max-w-4xl px-5 sm:px-8'
 const WritingWorkspace = lazy(() => import('../editor/WritingWorkspace'))
+type LeaveMode = 'check' | 'discard' | 'anyway'
 
 function Library({ text, language, onUnauthorized }: {
   text: LibraryCopy
@@ -134,16 +137,33 @@ function LoadError({ message, retry, onRetry }: { message: string; retry: string
   )
 }
 
-export function Workspace({ language, email, languageSwitch, storyId, onUnauthorized }: {
+export function Workspace({ language, email, languageSwitch, storyId, userId, sessionId, access,
+  onUnauthorized, onOpened, recheckSession, signInAction }: {
   language: Language
   email: string
   languageSwitch: ReactNode
   storyId?: string
+  userId: string
+  sessionId: string
+  access: 'active' | 'locked'
   onUnauthorized: () => void
+  onOpened: (userId: string) => void
+  recheckSession: () => void
+  signInAction: ReactNode
 }) {
-  const [leaving, setLeaving] = useState(false)
+  const [leaveMode, setLeaveMode] = useState<LeaveMode>()
   const [failed, setFailed] = useState(false)
+  const [pending, setPending] = useState<RecoveryDraft[]>()
+  const [checkFailed, setCheckFailed] = useState(false)
+  const [discardFailed, setDiscardFailed] = useState(false)
+  const mounted = useRef(false)
   const text = libraryCopy[language]
+  const leaving = leaveMode !== undefined
+
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   useEffect(() => {
     // A restored browser history entry may hold stale list or account data.
@@ -154,17 +174,49 @@ export function Workspace({ language, email, languageSwitch, storyId, onUnauthor
     return () => window.removeEventListener('pageshow', revalidate)
   }, [])
 
-  async function leave() {
-    setLeaving(true)
+  async function leave(mode: LeaveMode = 'check') {
+    if (leaving || (mode === 'anyway' && !checkFailed) || (mode === 'discard' && !pending)) return
+    setLeaveMode(mode)
     setFailed(false)
+    setDiscardFailed(false)
     try {
+      if (mode === 'discard' && pending) {
+        try {
+          // Guards in storage leave edits made after the confirmation was shown intact.
+          for (const draft of pending) {
+            if (!mounted.current) return
+            await removeDraft(draft)
+          }
+        } catch {
+          if (mounted.current) setDiscardFailed(true)
+          return
+        }
+      }
+      if (mode !== 'anyway') {
+        try {
+          const drafts = await listDrafts(userId)
+          if (!mounted.current) return
+          setCheckFailed(false)
+          setPending(drafts.length ? drafts : undefined)
+          if (drafts.length) return
+        } catch {
+          if (mounted.current) {
+            setPending(undefined)
+            setCheckFailed(true)
+          }
+          return
+        }
+      }
+      // "Sign out anyway" only ends the session; it never tries to delete unchecked drafts.
+      if (!mounted.current) return
       const { error } = await signOut()
+      if (!mounted.current) return
       if (error) setFailed(true)
       else onUnauthorized()
     } catch {
-      setFailed(true)
+      if (mounted.current) setFailed(true)
     } finally {
-      setLeaving(false)
+      if (mounted.current) setLeaveMode(undefined)
     }
   }
 
@@ -176,7 +228,8 @@ export function Workspace({ language, email, languageSwitch, storyId, onUnauthor
       </main>
     )}>
       <WritingWorkspace key={storyId} id={storyId} language={language} languageSwitch={languageSwitch}
-        onUnauthorized={onUnauthorized} />
+        userId={userId} sessionId={sessionId} access={access} onUnauthorized={onUnauthorized}
+        onOpened={onOpened} recheckSession={recheckSession} signInAction={signInAction} />
     </Suspense>
   )
 
@@ -192,10 +245,45 @@ export function Workspace({ language, email, languageSwitch, storyId, onUnauthor
             </button>
             {languageSwitch}
           </div>
-          {failed && <p role="alert" className={`w-full sm:text-right ${detailClass}`}>{text.signOutError}</p>}
+          {failed && !checkFailed && <p role="alert" className={`w-full sm:text-right ${detailClass}`}>{text.signOutError}</p>}
         </div>
       </header>
       <Library text={text} language={language} onUnauthorized={onUnauthorized} />
+      {pending && (
+        <EditorDialog title={text.pendingTitle} body={text.pendingBody} locked={leaving} onClose={() => setPending(undefined)}>
+          <ul role="list" className="mt-3">
+            {pending.map((draft) => (
+              <li key={`${draft.storyId}:${draft.chapterId}`}>
+                <a className={`${quietClass} max-w-full px-2 text-sm underline underline-offset-4`}
+                  href={`${storyHref(draft.storyId)}?chapter=${encodeURIComponent(draft.chapterId)}`}>
+                  <bdi className="wrap-anywhere">{draft.title}</bdi>
+                </a>
+              </li>
+            ))}
+          </ul>
+          {discardFailed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.discardSignOutError}</p>}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <button type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
+              onClick={() => setPending(undefined)}>{text.cancel}</button>
+            <button type="button" className={buttonClass} disabled={leaving}
+              onClick={() => void leave('discard')}>{leaving ? text.signingOut : text.discardSignOut}</button>
+          </div>
+        </EditorDialog>
+      )}
+      {checkFailed && (
+        <EditorDialog title={text.signOutCheckTitle} body={text.signOutCheckBody} locked={leaving}
+          onClose={() => setCheckFailed(false)}>
+          {failed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.signOutError}</p>}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <button type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
+              onClick={() => setCheckFailed(false)}>{text.cancel}</button>
+            <button type="button" className={buttonClass} disabled={leaving}
+              onClick={() => void leave()}>{leaveMode === 'check' ? text.checkingDrafts : text.retry}</button>
+            <button type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
+              onClick={() => void leave('anyway')}>{leaveMode === 'anyway' ? text.signingOut : text.signOutAnyway}</button>
+          </div>
+        </EditorDialog>
+      )}
     </div>
   )
 }

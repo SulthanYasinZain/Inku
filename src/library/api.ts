@@ -33,8 +33,9 @@ export async function requestStoryApi<T>(
   })
   if (!response.ok) {
     if (response.status === 401 && !signal?.aborted) onUnauthorized()
-    const body = await response.json().catch(() => undefined)
-    throw new StoryApiError(response.status, body?.error?.code)
+    const body = await response.json().catch(() => undefined) as { error?: { code?: unknown } } | undefined
+    const code = body?.error?.code
+    throw new StoryApiError(response.status, typeof code === 'string' ? code : undefined)
   }
   return response.status === 204 ? undefined as T : response.json()
 }

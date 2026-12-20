@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { signIn, useSession } from './auth/auth-client'
 import { initialLanguage, languages, rememberLanguage, type Language } from './i18n'
 import { Landing } from './Landing'
@@ -136,13 +136,27 @@ export default function App() {
   const [language, setLanguage] = useState(initialLanguage)
   const { data: session, isPending, error, refetch } = useSession()
   const [endedSession, setEndedSession] = useState<string>()
+  const [openedIdentity, setOpenedIdentity] = useState<{ userId: string; sessionId: string; storyId: string }>()
+  const current = useRef(session)
   const sessionId = session?.session.id
-  const onUnauthorized = useCallback(() => {
-    setEndedSession(sessionId)
-    void refetch()
-  }, [sessionId, refetch])
   const text = copy[language]
   const storyId = readStoryId(window.location.pathname)
+  useLayoutEffect(() => { current.current = session }, [session])
+  useLayoutEffect(() => {
+    if (session && openedIdentity && session.user.id !== openedIdentity.userId) setOpenedIdentity(undefined)
+  }, [session, openedIdentity])
+
+  const recheckSession = useCallback(() => { void refetch({ query: { disableCookieCache: true } }) }, [refetch])
+  const onUnauthorized = useCallback(() => {
+    setEndedSession(current.current?.session.id)
+    recheckSession()
+  }, [recheckSession])
+  const onOpened = useCallback((userId: string) => {
+    const data = current.current
+    if (!storyId || data?.user.id !== userId) return
+    setOpenedIdentity((previous) => previous?.userId === userId && previous.sessionId === data.session.id &&
+      previous.storyId === storyId ? previous : { userId, sessionId: data.session.id, storyId })
+  }, [storyId])
 
   useEffect(() => {
     document.documentElement.lang = language
@@ -153,18 +167,34 @@ export default function App() {
     rememberLanguage(option)
   }} />
 
-  if (isPending && !endedSession) {
+  const retained = storyId && openedIdentity?.storyId === storyId &&
+    (!session || session.user.id === openedIdentity.userId) ? openedIdentity : undefined
+  const authorized = !!session && !error && !isPending && sessionId !== endedSession
+  const sameOpenSession = !!retained && session?.user.id === retained.userId && sessionId !== endedSession
+  const transient = sameOpenSession && (isPending || (!!error && (!('status' in error) || error.status !== 401)))
+  const access = authorized || transient ? 'active' : 'locked'
+  const identity = (authorized || transient) && session
+    ? { userId: session.user.id, sessionId: session.session.id }
+    : retained
+
+  if (!identity && isPending && !endedSession) {
     return <main className="grid min-h-svh place-items-center px-5"><p role="status" className={detailClass}>{text.checkingSession}</p></main>
   }
 
-  if (!error && session && sessionId !== endedSession) {
+  if (identity) {
     return <Workspace
-      key={sessionId}
+      key={storyId ? identity.userId : identity.sessionId}
+      userId={identity.userId}
+      sessionId={identity.sessionId}
+      access={access}
       language={language}
-      email={session.user.email}
+      email={session?.user.email ?? ''}
       languageSwitch={languageSwitch}
       storyId={storyId}
       onUnauthorized={onUnauthorized}
+      onOpened={onOpened}
+      recheckSession={recheckSession}
+      signInAction={<GoogleSignIn text={text} callbackURL={storyId ? storyHref(storyId) + window.location.search : '/'} />}
     />
   }
 
@@ -179,7 +209,7 @@ export default function App() {
           </button>
           <p id="session-error" role="alert" className={`mt-3 ${detailClass}`}>{text.sessionError}</p>
         </div>
-      ) : <GoogleSignIn text={text} callbackURL={storyId ? storyHref(storyId) : '/'} />}
+      ) : <GoogleSignIn text={text} callbackURL={storyId ? storyHref(storyId) + window.location.search : '/'} />}
       privacyDisclosure={(
         <details>
           <summary className={`${quietClass} px-2 text-sm underline underline-offset-4`}>
