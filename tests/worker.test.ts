@@ -68,6 +68,16 @@ it('supports signed-out, persisted D1 sessions, and sign-out', async () => {
   expect(await revoked.json()).toBeNull()
 })
 
+it('enables the dashboard only with a key and keeps the auth health endpoint available', async () => {
+  const configured = { ...env, BETTER_AUTH_API_KEY: 'dashboard-test-fixture' }
+  expect((await createAuth(env).$context).hasPlugin('dash')).toBe(false)
+  expect((await createAuth(configured).$context).hasPlugin('dash')).toBe(true)
+
+  const health = await app.request(`${origin}/api/auth/ok`, undefined, configured)
+  expect(health.status).toBe(200)
+  expect(await health.json()).toEqual({ ok: true })
+})
+
 it('requires both Google bindings and starts OAuth with secure production cookies', async () => {
   const partialEnv = { ...env, GOOGLE_CLIENT_ID: 'test-client' }
   const config = await app.request('/api/auth-config', undefined, partialEnv)

@@ -16,8 +16,8 @@
     }
   ],
   "vars": {
-    // Local default; the production deploy command overrides this binding.
-    "BETTER_AUTH_URL": "http://localhost:5173"
+    // Local development overrides this binding in .dev.vars.
+    "BETTER_AUTH_URL": "https://inku.mavetro.tech"
   },
   "ai": { "binding": "AI" },
   "ratelimits": [
