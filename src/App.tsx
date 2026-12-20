@@ -1,12 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { signIn, signOut, useSession } from './auth/auth-client'
+import { Landing } from './Landing'
 
 const languages = ['id', 'en'] as const
 type Language = (typeof languages)[number]
 
 const copy = {
   id: {
-    tagline: 'Teman menulis untuk cerita yang ingin kamu lanjutkan.',
     language: 'Bahasa',
     languageName: 'Bahasa Indonesia',
     checkingSession: 'Memeriksa sesi…',
@@ -30,7 +30,6 @@ const copy = {
     signOutError: 'Tidak dapat keluar. Coba lagi.',
   },
   en: {
-    tagline: 'A writing companion for the stories you want to keep telling.',
     language: 'Language',
     languageName: 'English',
     checkingSession: 'Checking your session…',
@@ -85,7 +84,7 @@ function LanguageToggle({ language, onChange }: { language: Language; onChange: 
   )
 }
 
-function Login({ text }: { text: Copy }) {
+function GoogleSignIn({ text }: { text: Copy }) {
   const [google, setGoogle] = useState<GoogleStatus>('checking')
   const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -123,23 +122,22 @@ function Login({ text }: { text: Copy }) {
   }
 
   return (
-    <>
-      <p className="mt-3 font-serif leading-prose text-balance text-secondary-ink">{text.tagline}</p>
+    <div className="landing-sign-in">
       {google === 'error' ? (
-        <div className="mt-6 space-y-3">
-          <p role="alert" className={detailClass}>{text.configError}</p>
-          <button type="button" className={`${buttonClass} w-full`} onClick={() => {
+        <>
+          <button type="button" className={buttonClass} aria-describedby="google-status" onClick={() => {
             setGoogle('checking')
             setAttempt((previous) => previous + 1)
           }}>{text.retry}</button>
-        </div>
+          <p id="google-status" role="alert" className={`mt-3 ${detailClass}`}>{text.configError}</p>
+        </>
       ) : (
         <>
           <button
             type="button"
-            className={`${buttonClass} mt-6 w-full disabled:bg-raised disabled:text-secondary-ink`}
+            className={`${buttonClass} disabled:bg-raised disabled:text-secondary-ink`}
             disabled={google !== 'configured' || busy}
-            aria-describedby={google === 'unconfigured' ? 'google-status' : undefined}
+            aria-describedby={google !== 'configured' || failed ? 'google-status' : undefined}
             onClick={continueWithGoogle}
           >
             {busy ? text.signingIn : text.googleSignIn}
@@ -149,10 +147,10 @@ function Login({ text }: { text: Copy }) {
               {google === 'checking' ? text.checkingGoogle : text.googleUnavailable}
             </p>
           )}
+          {failed && <p id="google-status" role="alert" className={`mt-3 ${detailClass}`}>{text.signInError}</p>}
         </>
       )}
-      {failed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.signInError}</p>}
-    </>
+    </div>
   )
 }
 
@@ -218,38 +216,34 @@ export default function App() {
 
   const languageSwitch = <LanguageToggle language={language} onChange={setLanguage} />
 
-  if (!isPending && !error && session) {
+  if (isPending) {
+    return <main className="grid min-h-svh place-items-center px-5"><p role="status" className={detailClass}>{text.checkingSession}</p></main>
+  }
+
+  if (!error && session) {
     return <Library text={text} user={session.user} languageSwitch={languageSwitch} />
   }
 
   return (
-    <div className="grid min-h-svh place-items-center px-5 py-12">
-      <div className="w-full max-w-login">
-        <main className="text-center">
-          <h1 className={headingClass}>Inku</h1>
-          {isPending ? (
-            <p role="status" className={`mt-3 ${detailClass}`}>{text.checkingSession}</p>
-          ) : error ? (
-            <>
-              <p role="alert" className={`mt-3 ${detailClass}`}>{text.sessionError}</p>
-              <button type="button" className={`${buttonClass} mt-6 w-full`} onClick={() => void refetch()}>
-                {text.retry}
-              </button>
-            </>
-          ) : (
-            <Login text={text} />
-          )}
-        </main>
-        <footer className="mt-8 flex items-start justify-between gap-3 border-t border-hairline pt-3">
-          {languageSwitch}
-          <details className="min-w-0 text-right">
-            <summary className={`${quietClass} px-2 text-sm underline underline-offset-4`}>
-              {text.privacy}
-            </summary>
-            <p className={`pb-2 ${detailClass}`}>{text.loginPrivacy}</p>
-          </details>
-        </footer>
-      </div>
-    </div>
+    <Landing
+      language={language}
+      languageSwitch={languageSwitch}
+      signInAction={error ? (
+        <div className="landing-sign-in">
+          <button type="button" className={buttonClass} aria-describedby="session-error" onClick={() => void refetch()}>
+            {text.retry}
+          </button>
+          <p id="session-error" role="alert" className={`mt-3 ${detailClass}`}>{text.sessionError}</p>
+        </div>
+      ) : <GoogleSignIn text={text} />}
+      privacyDisclosure={(
+        <details>
+          <summary className={`${quietClass} px-2 text-sm underline underline-offset-4`}>
+            {text.privacy}
+          </summary>
+          <p className={`landing-privacy-note ${detailClass}`}>{text.loginPrivacy}</p>
+        </details>
+      )}
+    />
   )
 }

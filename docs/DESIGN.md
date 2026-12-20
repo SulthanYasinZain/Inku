@@ -31,7 +31,11 @@ Inku is a writing workspace. Keep it quiet, legible, and light-only; let the wri
 - **Input:** Use a white surface, ink text, and a visible neutral boundary with 3:1 contrast. Keep labels visible and place help or errors next to the field.
 - **Hairline:** Use a single 1px neutral divider between regions, not to outline decorative cards or as the sole boundary of a control.
 - **Focus:** Show a 2px ink outline with a 2px offset on keyboard focus. Keep body text at AA contrast and keep focus outlines clear of clipping.
-- **Motion:** These screens do not animate. Respect `prefers-reduced-motion` if functional motion is introduced.
+- **Motion:** The signed-in workspace does not animate. On the public landing page, a quiet ink-dot field may breathe behind the hero; fade the dots away from the copy rather than tinting the canvas. Stop the field when the hero is out of view or the tab is hidden, offer a pause control, and render a static field for `prefers-reduced-motion`.
+
+## Landing preview
+
+Keep the 16:10 preview frame in `src/Landing.tsx` as an explicit placeholder until a real editor screenshot exists. To fill it, add `public/landing-preview.webp` (preferably 1600 × 1000) and set `PREVIEW_IMAGE` to `'/landing-preview.webp'`. The frame reserves the same space before and after the swap.
 
 ## Voice
 
