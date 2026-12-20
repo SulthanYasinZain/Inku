@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { signIn, signOut, useSession } from './auth/auth-client'
+import { useCallback, useEffect, useState } from 'react'
+import { signIn, useSession } from './auth/auth-client'
+import { initialLanguage, languages, rememberLanguage, type Language } from './i18n'
 import { Landing } from './Landing'
-
-const languages = ['id', 'en'] as const
-type Language = (typeof languages)[number]
+import { readStoryId, storyHref } from './library/api'
+import { Workspace } from './library/Workspace'
+import { buttonClass, detailClass, quietClass } from './ui'
 
 const copy = {
   id: {
@@ -20,14 +21,6 @@ const copy = {
     googleSignIn: 'Lanjutkan dengan Google',
     signingIn: 'Membuka Google…',
     signInError: 'Google tidak dapat dibuka. Coba lagi.',
-    library: 'Ceritamu',
-    libraryPlaceholder: 'Belum ada cerita di sini.',
-    newStory: 'Cerita baru',
-    comingSoon: 'Segera hadir',
-    storyCapacity: '0 dari 5',
-    signOut: 'Keluar',
-    signingOut: 'Sedang keluar…',
-    signOutError: 'Tidak dapat keluar. Coba lagi.',
   },
   en: {
     language: 'Language',
@@ -43,26 +36,11 @@ const copy = {
     googleSignIn: 'Continue with Google',
     signingIn: 'Opening Google…',
     signInError: 'We couldn’t open Google sign-in. Try again.',
-    library: 'Your stories',
-    libraryPlaceholder: 'There are no stories here yet.',
-    newStory: 'New story',
-    comingSoon: 'Coming soon',
-    storyCapacity: '0 of 5',
-    signOut: 'Sign out',
-    signingOut: 'Signing out…',
-    signOutError: 'We couldn’t sign you out. Try again.',
   },
 }
 
 type Copy = (typeof copy)[Language]
 type GoogleStatus = 'checking' | 'configured' | 'unconfigured' | 'error'
-
-const buttonClass =
-  'inline-flex min-h-tap min-w-tap cursor-pointer items-center justify-center rounded-md bg-ink px-5 py-2 text-sm font-semibold text-canvas enabled:hover:bg-ink-hover disabled:cursor-not-allowed'
-const quietClass =
-  'inline-flex min-h-tap min-w-tap cursor-pointer items-center justify-center rounded-sm text-muted hover:bg-raised hover:text-ink'
-const detailClass = 'text-sm text-secondary-ink'
-const headingClass = 'font-serif text-heading leading-heading tracking-heading'
 
 function LanguageToggle({ language, onChange }: { language: Language; onChange: (option: Language) => void }) {
   return (
@@ -84,7 +62,7 @@ function LanguageToggle({ language, onChange }: { language: Language; onChange: 
   )
 }
 
-function GoogleSignIn({ text }: { text: Copy }) {
+function GoogleSignIn({ text, callbackURL }: { text: Copy; callbackURL: string }) {
   const [google, setGoogle] = useState<GoogleStatus>('checking')
   const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -112,7 +90,7 @@ function GoogleSignIn({ text }: { text: Copy }) {
     setBusy(true)
     setFailed(false)
     try {
-      const { error } = await signIn.social({ provider: 'google', callbackURL: '/' })
+      const { error } = await signIn.social({ provider: 'google', callbackURL })
       if (error) setFailed(true)
     } catch {
       setFailed(true)
@@ -135,7 +113,7 @@ function GoogleSignIn({ text }: { text: Copy }) {
         <>
           <button
             type="button"
-            className={`${buttonClass} disabled:bg-raised disabled:text-secondary-ink`}
+            className={buttonClass}
             disabled={google !== 'configured' || busy}
             aria-describedby={google !== 'configured' || failed ? 'google-status' : undefined}
             onClick={continueWithGoogle}
@@ -154,88 +132,54 @@ function GoogleSignIn({ text }: { text: Copy }) {
   )
 }
 
-function Library({ text, user, languageSwitch }: { text: Copy; user: { email: string }; languageSwitch: ReactNode }) {
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-
-  async function leave() {
-    setBusy(true)
-    setFailed(false)
-    try {
-      const { error } = await signOut()
-      if (error) setFailed(true)
-    } catch {
-      setFailed(true)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="flex min-h-svh flex-col">
-      <header className="border-b border-hairline bg-surface">
-        <div className="mx-auto grid w-full max-w-6xl grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 px-5 py-3 sm:px-8">
-          <p className="flex min-h-tap items-center font-serif text-2xl leading-heading tracking-heading">Inku</p>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 text-right text-sm">
-            <p className="min-w-0 wrap-anywhere text-muted">{user.email}</p>
-            <button type="button" className={`${quietClass} shrink-0 px-2 disabled:pointer-events-none`} onClick={leave} disabled={busy}>
-              {busy ? text.signingOut : text.signOut}
-            </button>
-          </div>
-          {failed && <p role="alert" className={`col-start-2 text-right ${detailClass}`}>{text.signOutError}</p>}
-        </div>
-      </header>
-      <main className="grid flex-1 place-items-center px-5 py-12 text-center sm:px-8">
-        <div className="w-full max-w-login">
-          <h1 className={headingClass}>{text.library}</h1>
-          <p className="mt-3 text-muted">{text.libraryPlaceholder}</p>
-          <button type="button" className={`${buttonClass} mt-6`} aria-describedby="story-availability" disabled>
-            {text.newStory}
-          </button>
-          <p id="story-availability" className="mt-2 text-sm text-muted">{text.comingSoon}</p>
-          <p className="mt-6 text-tiny text-muted tabular-nums">{text.storyCapacity}</p>
-        </div>
-      </main>
-      <footer className="flex justify-center px-5 py-4">
-        {languageSwitch}
-      </footer>
-    </div>
-  )
-}
-
 export default function App() {
-  const [language, setLanguage] = useState<Language>(() =>
-    navigator.language.startsWith('id') ? 'id' : 'en',
-  )
+  const [language, setLanguage] = useState(initialLanguage)
   const { data: session, isPending, error, refetch } = useSession()
+  const [endedSession, setEndedSession] = useState<string>()
+  const sessionId = session?.session.id
+  const onUnauthorized = useCallback(() => {
+    setEndedSession(sessionId)
+    void refetch()
+  }, [sessionId, refetch])
   const text = copy[language]
+  const storyId = readStoryId(window.location.pathname)
 
   useEffect(() => {
     document.documentElement.lang = language
   }, [language])
 
-  const languageSwitch = <LanguageToggle language={language} onChange={setLanguage} />
+  const languageSwitch = <LanguageToggle language={language} onChange={(option) => {
+    setLanguage(option)
+    rememberLanguage(option)
+  }} />
 
-  if (isPending) {
+  if (isPending && !endedSession) {
     return <main className="grid min-h-svh place-items-center px-5"><p role="status" className={detailClass}>{text.checkingSession}</p></main>
   }
 
-  if (!error && session) {
-    return <Library text={text} user={session.user} languageSwitch={languageSwitch} />
+  if (!error && session && sessionId !== endedSession) {
+    return <Workspace
+      key={sessionId}
+      language={language}
+      email={session.user.email}
+      languageSwitch={languageSwitch}
+      storyId={storyId}
+      onUnauthorized={onUnauthorized}
+    />
   }
 
   return (
     <Landing
       language={language}
       languageSwitch={languageSwitch}
-      signInAction={error ? (
+      signInAction={error && !endedSession ? (
         <div className="landing-sign-in">
           <button type="button" className={buttonClass} aria-describedby="session-error" onClick={() => void refetch()}>
             {text.retry}
           </button>
           <p id="session-error" role="alert" className={`mt-3 ${detailClass}`}>{text.sessionError}</p>
         </div>
-      ) : <GoogleSignIn text={text} />}
+      ) : <GoogleSignIn text={text} callbackURL={storyId ? storyHref(storyId) : '/'} />}
       privacyDisclosure={(
         <details>
           <summary className={`${quietClass} px-2 text-sm underline underline-offset-4`}>

@@ -1,12 +1,9 @@
 import { Hono } from 'hono'
-import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured, type AuthEnv } from './auth'
+import { apiError, type ApiEnv } from './api'
+import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
+import stories from './stories'
 
-type Session = Awaited<ReturnType<ReturnType<typeof createAuth>['api']['getSession']>>
-
-const app = new Hono<{
-  Bindings: AuthEnv
-  Variables: { requestId: string; session: Session }
-}>()
+const app = new Hono<ApiEnv>()
 
 app.use('/api/*', async (c, next) => {
   c.set('requestId', crypto.randomUUID())
@@ -24,22 +21,10 @@ app.all(`${AUTH_BASE_PATH}/*`, async (c) => {
   return response
 })
 
-app.use('/api/*', async (c, next) => {
-  if (c.req.path !== '/api/health') {
-    // Better Auth's client session endpoint handles refreshing the browser cookie.
-    c.set('session', await createAuth(c.env).api.getSession({
-      headers: c.req.raw.headers,
-      query: { disableRefresh: true },
-    }))
-  }
-  await next()
-})
-
 app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
+app.route('/', stories)
 
-app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', requestId: c.var.requestId } }, 404))
-app.onError((_error, c) =>
-  c.json({ error: { code: 'DEPENDENCY_UNAVAILABLE', requestId: c.var.requestId } }, 503),
-)
+app.notFound((c) => apiError(c, 'NOT_FOUND'))
+app.onError((_error, c) => apiError(c, 'DEPENDENCY_UNAVAILABLE'))
 
 export default app

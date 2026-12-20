@@ -1,15 +1,50 @@
 import { readFile } from 'node:fs/promises'
+import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
+import type { StoryDetail, StoryList } from '../shared/contracts'
 import { createAuth, type AuthEnv } from '../worker/auth'
 import app from '../worker/index'
 
 const origin = 'http://localhost:5173'
 const secret = 'test-fixture-only-not-for-deployment'
 const noStore = 'private, no-store'
+const googleFixture = { method: 'oauth', oauth: { providerId: 'google' } }
 let proxy: PlatformProxy<Pick<AuthEnv, 'DB'>>
 let env: AuthEnv
+
+async function writer(email = `${crypto.randomUUID()}@example.test`) {
+  const auth = await createAuth(env).$context
+  const user = await auth.internalAdapter.createUser({ email, name: 'Test Writer', emailVerified: true }, googleFixture)
+  const session = await auth.internalAdapter.createSession(user.id)
+  const signedToken = `${session.token}.${await makeSignature(session.token, secret)}`
+  return {
+    user,
+    cookie: `${auth.authCookies.sessionToken.name}=${encodeURIComponent(signedToken)}`,
+  }
+}
+
+function stories(path = '', method = 'GET', cookie?: string, body?: unknown) {
+  const headers = new Headers({ origin })
+  if (cookie) headers.set('cookie', cookie)
+  if (body !== undefined) headers.set('content-type', 'application/json')
+  return app.request(`${origin}/api/stories${path}`, { method, headers, body: JSON.stringify(body) }, env)
+}
+
+async function expectError(response: Response, status: number, code: string) {
+  expect(response.status).toBe(status)
+  expect(response.headers.get('Cache-Control')).toBe(noStore)
+  expect(await response.json()).toEqual({ error: { code, requestId: expect.any(String) } })
+}
+
+async function readJson<T>(response: Response) {
+  return await response.json() as T
+}
+
+async function readStory(response: Response) {
+  return (await readJson<{ story: StoryDetail }>(response)).story
+}
 
 beforeAll(async () => {
   proxy = await getPlatformProxy({ persist: false, remoteBindings: false, envFiles: [] })
@@ -48,12 +83,8 @@ it('supports signed-out, persisted D1 sessions, and sign-out', async () => {
   expect(signedOut.headers.get('Cache-Control')).toBe(noStore)
   expect(await signedOut.json()).toBeNull()
 
-  const auth = await createAuth(env).$context
   const email = 'writer@example.test'
-  const user = await auth.internalAdapter.createUser({ email, name: 'Test Writer', emailVerified: true })
-  const session = await auth.internalAdapter.createSession(user.id)
-  const signedToken = `${session.token}.${await makeSignature(session.token, secret)}`
-  const cookie = `${auth.authCookies.sessionToken.name}=${encodeURIComponent(signedToken)}`
+  const { user, cookie } = await writer(email)
   const signedIn = await app.request(sessionUrl, { headers: { cookie } }, env)
   expect(signedIn.status).toBe(200)
   expect(await signedIn.json()).toMatchObject({ user: { email }, session: { userId: user.id } })
@@ -66,6 +97,7 @@ it('supports signed-out, persisted D1 sessions, and sign-out', async () => {
   expect(signOut.headers.get('Set-Cookie')).toContain('Max-Age=0')
   const revoked = await app.request(sessionUrl, { headers: { cookie } }, env)
   expect(await revoked.json()).toBeNull()
+  await expectError(await stories('', 'GET', cookie), 401, 'UNAUTHENTICATED')
 })
 
 it('enables the dashboard only with a key and keeps the auth health endpoint available', async () => {
@@ -100,7 +132,7 @@ it('requires both Google bindings and starts OAuth with secure production cookie
   }, configured)
   expect(begin.status).toBe(200)
   expect(begin.headers.get('Cache-Control')).toBe(noStore)
-  const authorize = new URL((await begin.json()).url)
+  const authorize = new URL((await readJson<{ url: string }>(begin)).url)
   expect(authorize.origin).toBe('https://accounts.google.com')
   expect(authorize.searchParams.get('redirect_uri')).toBe(`${production}/api/auth/callback/google`)
   expect(authorize.searchParams.get('access_type')).toBe('online')
@@ -115,7 +147,7 @@ it('enforces writing limits and ownership cascades in D1', async () => {
     email: 'schema@example.test',
     name: 'Schema fixture',
     emailVerified: true,
-  })
+  }, googleFixture)
   const db = env.DB
   const story = db.prepare('INSERT INTO stories VALUES (?, ?, ?, ?, 1, 1)')
   await expect(story.bind('invalid', user.id, 6, 'Story').run()).rejects.toThrow(/CHECK/)
@@ -136,4 +168,217 @@ it('enforces writing limits and ownership cascades in D1', async () => {
   await expect(usage.bind('u:over-quota', 11).run()).rejects.toThrow(/CHECK/)
   await expect(db.prepare("UPDATE ai_usage_daily SET request_count = 101 WHERE subject_key = 'global'")
     .run()).rejects.toThrow(/CHECK/)
+})
+
+describe('private stories', () => {
+  it('requires a persisted Better Auth session on every route', async () => {
+    const path = `/${crypto.randomUUID()}`
+    for (const response of [
+      await stories(),
+      await stories('', 'POST', undefined, {}),
+      await stories(path),
+      await stories(path, 'PATCH', undefined, { title: 'New title' }),
+      await stories(path, 'DELETE'),
+    ]) {
+      await expectError(response, 401, 'UNAUTHENTICATED')
+    }
+    const { cookie } = await writer()
+    await expectError(await stories('', 'GET', `${cookie}bad`), 401, 'UNAUTHENTICATED')
+  })
+
+  it('creates the default outline in D1 and excludes content and owner data from responses', async () => {
+    const { cookie } = await writer()
+    expect(await (await stories('', 'GET', cookie)).json()).toEqual({ stories: [], limit: 5 })
+
+    const response = await stories('', 'POST', cookie, {})
+    expect(response.status).toBe(201)
+    expect(response.headers.get('Cache-Control')).toBe(noStore)
+    const story = await readStory(response)
+    const timestamp = expect.any(Number)
+    const metadata = { id: expect.any(String), createdAt: timestamp, updatedAt: timestamp }
+    expect(story).toEqual({
+      ...metadata, title: 'Untitled', slot: 1,
+      volumes: [{
+        ...metadata, title: 'Volume 1', position: 1,
+        chapters: [{ ...metadata, title: 'Chapter 1', position: 1, version: 1, schemaVersion: 1 }],
+      }],
+    })
+
+    const [volume] = story.volumes
+    const [chapter] = volume.chapters
+    const stored = await env.DB.prepare('SELECT content_json FROM chapters WHERE id = ?')
+      .bind(chapter.id).first<string>('content_json')
+    expect(JSON.parse(stored!)).toEqual({ type: 'doc', content: [{ type: 'paragraph' }] })
+    await env.DB.prepare("INSERT INTO volumes VALUES (?, ?, 2, 'Volume 2', 1, 1)")
+      .bind(crypto.randomUUID(), story.id).run()
+    await env.DB.prepare("INSERT INTO chapters VALUES (?, ?, 2, 'Chapter 2', ?, 1, 1, 1, 1)")
+      .bind(crypto.randomUUID(), volume.id, '{}').run()
+
+    const detail = await stories(`/${story.id}`, 'GET', cookie)
+    expect(detail.status).toBe(200)
+    const outlined = await readStory(detail)
+    expect(outlined.volumes.map((volume) => volume.position)).toEqual([1, 2])
+    expect(outlined.volumes[0].chapters.map((chapter) => chapter.position)).toEqual([1, 2])
+    expect(outlined.volumes[0].chapters[0]).toEqual(chapter)
+    expect(JSON.stringify(outlined)).not.toMatch(/content|user_id/)
+
+    const list = await stories('', 'GET', cookie)
+    expect(list.status).toBe(200)
+    expect(list.headers.get('Cache-Control')).toBe(noStore)
+    expect(await list.json()).toEqual({
+      stories: [{
+        id: story.id, title: story.title, slot: 1, createdAt: story.createdAt, updatedAt: story.updatedAt,
+        volumeCount: 2, chapterCount: 2,
+      }],
+      limit: 5,
+    })
+  })
+
+  it('returns STORY_LIMIT for a sixth story and reuses the first free slot after deletion', async () => {
+    const { cookie } = await writer()
+    const created = []
+    for (let slot = 1; slot <= 5; slot++) {
+      const response = await stories('', 'POST', cookie, { title: `Story ${slot}` })
+      expect(response.status).toBe(201)
+      const story = await readStory(response)
+      expect(story.slot).toBe(slot)
+      created.push(story.id)
+    }
+    await expectError(await stories('', 'POST', cookie, {}), 409, 'STORY_LIMIT')
+    expect((await stories(`/${created[1]}`, 'DELETE', cookie)).status).toBe(204)
+    expect((await stories(`/${created[3]}`, 'DELETE', cookie)).status).toBe(204)
+    const replacement = await stories('', 'POST', cookie, {})
+    expect(replacement.status).toBe(201)
+    expect((await readStory(replacement)).slot).toBe(2)
+  })
+
+  it('allocates unique slots and exactly one starter outline each under concurrent creates', async () => {
+    const { cookie } = await writer()
+    const responses = await Promise.all(Array.from({ length: 12 }, () => stories('', 'POST', cookie, {})))
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      201, 201, 201, 201, 201, 409, 409, 409, 409, 409, 409, 409,
+    ])
+    const list = await stories('', 'GET', cookie)
+    const { stories: results } = await readJson<StoryList>(list)
+    expect(results.map((story) => story.slot).sort()).toEqual([1, 2, 3, 4, 5])
+    for (const story of results) {
+      expect(story.volumeCount).toBe(1)
+      expect(story.chapterCount).toBe(1)
+    }
+  }, 15_000)
+
+  it('rolls back the story and volume if the initial chapter insert fails', async () => {
+    const { user, cookie } = await writer()
+    await env.DB.prepare(`
+      CREATE TRIGGER fail_initial_chapter BEFORE INSERT ON chapters
+      WHEN (SELECT s.title FROM stories s JOIN volumes v ON v.story_id = s.id
+        WHERE v.id = NEW.volume_id) = 'Rollback fixture'
+      BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+    `).run()
+    try {
+      await expectError(await stories('', 'POST', cookie, { title: 'Rollback fixture' }), 503, 'DEPENDENCY_UNAVAILABLE')
+      expect(await env.DB.prepare('SELECT count(*) AS total FROM stories WHERE user_id = ?')
+        .bind(user.id).first('total')).toBe(0)
+      const created = await stories('', 'POST', cookie, {})
+      expect(created.status).toBe(201)
+      expect((await readStory(created)).slot).toBe(1)
+    } finally {
+      await env.DB.prepare('DROP TRIGGER fail_initial_chapter').run()
+    }
+  })
+
+  it('isolates owners for list, open, rename and delete; ignores supplied owner and slot', async () => {
+    const a = await writer()
+    const b = await writer()
+    const response = await stories('', 'POST', a.cookie, { title: 'Private', userId: b.user.id, slot: 5 })
+    expect(response.status).toBe(201)
+    const story = await readStory(response)
+    expect(story.slot).toBe(1)
+    const path = `/${story.id}`
+    expect(await (await stories('', 'GET', b.cookie)).json()).toEqual({ stories: [], limit: 5 })
+    await expectError(await stories(path, 'GET', b.cookie), 404, 'NOT_FOUND')
+    await expectError(await stories(path, 'PATCH', b.cookie, { title: 'Other title' }), 404, 'NOT_FOUND')
+    await expectError(await stories(path, 'DELETE', b.cookie), 404, 'NOT_FOUND')
+    const detail = await stories(path, 'GET', a.cookie)
+    expect(detail.status).toBe(200)
+    expect((await readStory(detail)).title).toBe('Private')
+  })
+
+  it('trims titles, rejects invalid values, and sorts the list by last edit', async () => {
+    const { cookie } = await writer()
+    for (const invalid of [{ title: '' }, { title: null }, { title: 'x'.repeat(201) }, []]) {
+      await expectError(await stories('', 'POST', cookie, invalid), 400, 'VALIDATION')
+    }
+    const first = await readStory(await stories('', 'POST', cookie, { title: '  First  ' }))
+    const second = await readStory(await stories('', 'POST', cookie, { title: 'Second' }))
+    expect(first.title).toBe('First')
+    await env.DB.prepare('UPDATE stories SET updated_at = CASE slot WHEN 1 THEN 1 ELSE 2 END WHERE id IN (?, ?)')
+      .bind(first.id, second.id).run()
+    const path = `/${first.id}`
+    for (const invalid of [{}, { title: 42 }, { title: ' \n ' }, { title: '🪶'.repeat(201) }]) {
+      await expectError(await stories(path, 'PATCH', cookie, invalid), 400, 'VALIDATION')
+    }
+    const before = await stories('', 'GET', cookie)
+    expect((await readJson<StoryList>(before)).stories[0].id).toBe(second.id)
+    const title = '🪶'.repeat(200)
+    const renamed = await stories(path, 'PATCH', cookie, { title: ` ${title} ` })
+    expect(renamed.status).toBe(200)
+    expect(await renamed.json()).toEqual({
+      story: { id: first.id, slot: 1, title, createdAt: first.createdAt, updatedAt: expect.any(Number) },
+    })
+    const after = await stories('', 'GET', cookie)
+    expect((await readJson<StoryList>(after)).stories[0]).toMatchObject({ id: first.id, title })
+  })
+
+  it('deletes the story and cascades its volumes and chapters', async () => {
+    const { cookie } = await writer()
+    const story = await readStory(await stories('', 'POST', cookie, {}))
+    const path = `/${story.id}`
+    const [volume] = story.volumes
+    const deleted = await stories(path, 'DELETE', cookie)
+    expect(deleted.status).toBe(204)
+    expect(deleted.headers.get('Cache-Control')).toBe(noStore)
+    expect(await deleted.text()).toBe('')
+    await expectError(await stories(path, 'GET', cookie), 404, 'NOT_FOUND')
+    await expectError(await stories(path, 'DELETE', cookie), 404, 'NOT_FOUND')
+    expect(await env.DB.prepare('SELECT id FROM volumes WHERE story_id = ?').bind(story.id).first()).toBeNull()
+    expect(await env.DB.prepare('SELECT id FROM chapters WHERE volume_id = ?').bind(volume.id).first()).toBeNull()
+  })
+
+  it('checks exact Origin, JSON media type and the streamed 16 KiB mutation limit', async () => {
+    const { cookie } = await writer()
+    const url = `${origin}/api/stories`
+    const headers = { cookie, origin, 'content-type': 'application/json; charset=utf-8' }
+    for (const foreign of ['', 'null', origin + '.example.test', origin + '/']) {
+      await expectError(await app.request(url, {
+        method: 'POST', headers: { ...headers, origin: foreign }, body: '{}',
+      }, env), 403, 'FORBIDDEN_ORIGIN')
+    }
+    await expectError(await app.request(url, {
+      method: 'POST', headers: { ...headers, 'content-type': 'text/plain' }, body: '{}',
+    }, env), 400, 'VALIDATION')
+    await expectError(await app.request(url, {
+      method: 'POST', headers, body: '{',
+    }, env), 400, 'VALIDATION')
+
+    const exact = ' '.repeat(16 * 1024 - 2) + '{}'
+    const accepted = await app.request(url, { method: 'POST', headers, body: exact }, env)
+    expect(accepted.status).toBe(201)
+    const story = await readStory(accepted)
+    const path = `${url}/${story.id}`
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(exact))
+          controller.enqueue(new TextEncoder().encode(' '))
+          controller.close()
+        },
+      })
+      const init = { method, headers, body, duplex: 'half' } as const
+      await expectError(await app.request(method === 'POST' ? url : path, init, env), 413, 'TOO_LARGE')
+    }
+    await expectError(await app.request(path, {
+      method: 'DELETE', headers: { cookie },
+    }, env), 403, 'FORBIDDEN_ORIGIN')
+  })
 })
