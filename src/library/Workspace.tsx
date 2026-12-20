@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { StoryDetail, StoryList, StoryMetadata } from '../../shared/contracts'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { StoryDetail, StoryList, StoryMetadata, StorySummary } from '../../shared/contracts'
 import { signOut } from '../auth/auth-client'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, headingClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError, storyHref, useStoryResource } from './api'
+import { bookLinkId, Bookshelf } from './Bookshelf'
 import { libraryCopy, type LibraryCopy } from './copy'
-import { StoryDialog, type StoryAction } from './StoryDialog'
+import { StoryDialog } from './StoryDialog'
 
 const workspaceClass = 'mx-auto w-full max-w-4xl px-5 sm:px-8'
 
@@ -17,13 +18,21 @@ function Library({ text, language, onUnauthorized }: {
   const { resource, setResource, reload } = useStoryResource<StoryList>(storiesApi(), onUnauthorized)
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<'limit' | 'createError'>()
-  const [action, setAction] = useState<StoryAction>()
+  const [actionStory, setActionStory] = useState<StorySummary>()
   const heading = useRef<HTMLHeadingElement>(null)
+  const returnFocus = useRef<string | null | undefined>(undefined)
   const list = resource.status === 'ready' ? resource.data : undefined
   const full = !!list && list.stories.length >= list.limit
   const capacityNotice = full || (notice === 'limit' && resource.status === 'loading')
   const showNotice = capacityNotice || notice === 'createError'
-  const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' })
+
+  useLayoutEffect(() => {
+    if (actionStory || returnFocus.current === undefined) return
+    const book = returnFocus.current ? document.getElementById(bookLinkId(returnFocus.current)) : null
+    const target = book ?? heading.current
+    target?.focus()
+    returnFocus.current = undefined
+  }, [actionStory])
 
   async function create() {
     if (!list || full || creating) return
@@ -31,7 +40,7 @@ function Library({ text, language, onUnauthorized }: {
     setNotice(undefined)
     try {
       const { story } = await requestStoryApi<{ story: StoryDetail }>(storiesApi(), onUnauthorized, {
-        method: 'POST', title: text.untitled,
+        method: 'POST', body: { title: text.untitled },
       })
       window.location.assign(storyHref(story.id))
     } catch (error) {
@@ -45,14 +54,16 @@ function Library({ text, language, onUnauthorized }: {
     }
   }
 
+  function closeStoryDialog(restoreBook: boolean) {
+    returnFocus.current = restoreBook ? actionStory?.id ?? null : null
+    setActionStory(undefined)
+  }
+
   function updateList(story: StoryMetadata | null) {
-    const previous = action?.story
-    setAction(undefined)
+    const previous = actionStory
     if (!previous) return
-    if (!story) {
-      setNotice(undefined)
-      heading.current?.focus()
-    }
+    closeStoryDialog(!!story)
+    if (!story) setNotice(undefined)
     setResource((current) => {
       if (current.status !== 'ready') return current
       const stories = story
@@ -67,7 +78,7 @@ function Library({ text, language, onUnauthorized }: {
     <main className={`${workspaceClass} pt-10 pb-16 sm:pt-14`}>
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div>
-          <h1 ref={heading} tabIndex={-1} className={headingClass}>{text.library}</h1>
+          <h1 id="library-heading" ref={heading} tabIndex={-1} className={headingClass}>{text.library}</h1>
           {list && <p className={`mt-2 tabular-nums ${detailClass}`}>{text.capacity(list.stories.length, list.limit)}</p>}
         </div>
         <button
@@ -84,47 +95,28 @@ function Library({ text, language, onUnauthorized }: {
         </p>
       )}
 
-      <div className="mt-8 border-t border-hairline">
+      <div className="mt-8">
         {resource.status === 'loading' && <p role="status" className={`py-6 ${detailClass}`}>{text.loadLibrary}</p>}
         {resource.status === 'error' && (
           <LoadError message={text.libraryError} retry={text.retry} onRetry={() => { setNotice(undefined); reload() }} />
         )}
-        {list && (list.stories.length === 0 ? (
-          <div className="pt-8">
-            <h2 className="text-lg font-semibold">{text.emptyTitle}</h2>
-            <p className={`mt-2 ${detailClass}`}>{text.emptyNote}</p>
-          </div>
-        ) : (
-          <ul role="list">
-            {list.stories.map((story) => (
-              <li key={story.id} className="border-b border-hairline py-4 sm:flex sm:items-center sm:justify-between sm:gap-6">
-                <div className="min-w-0">
-                  <h2 className="wrap-anywhere font-serif text-xl leading-heading"><bdi>{story.title}</bdi></h2>
-                  <p className={`mt-1.5 flex flex-wrap gap-x-3 gap-y-1 ${detailClass}`}>
-                    <span>{text.lastEdited} <time dateTime={new Date(story.updatedAt).toISOString()}>{dateFormat.format(story.updatedAt)}</time></span>
-                    <span>{text.chapterCount(story.chapterCount)}</span>
-                  </p>
-                </div>
-                <div className="mt-2 flex shrink-0 flex-wrap gap-1 sm:mt-0">
-                  <a href={storyHref(story.id)} className={`${quietClass} px-2 text-sm font-semibold underline underline-offset-4`}
-                    aria-label={`${text.open}: ${story.title}`}>{text.open}</a>
-                  <button type="button" className={`${quietClass} px-2 text-sm`}
-                    aria-label={`${text.rename}: ${story.title}`}
-                    onClick={() => setAction({ kind: 'rename', story })}>{text.rename}</button>
-                  <button type="button" className={`${quietClass} px-2 text-sm`}
-                    aria-label={`${text.delete}: ${story.title}`}
-                    onClick={() => setAction({ kind: 'delete', story })}>{text.delete}</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ))}
+        {list && <>
+          {list.stories.length === 0 && (
+            <div className="mb-4">
+              <h2 className="text-sm font-semibold">{text.emptyTitle}</h2>
+              <p className={`mt-1 ${detailClass}`}>{text.emptyNote}</p>
+            </div>
+          )}
+          <Bookshelf list={list} text={text} language={language} creating={creating}
+            onCreate={() => void create()} onAction={setActionStory} />
+        </>}
       </div>
-      {action && <StoryDialog
-        action={action}
+      {actionStory && <StoryDialog
+        story={actionStory}
         text={text}
+        language={language}
         onUnauthorized={onUnauthorized}
-        onDismiss={() => setAction(undefined)}
+        onDismiss={() => closeStoryDialog(true)}
         onSaved={updateList}
       />}
     </main>

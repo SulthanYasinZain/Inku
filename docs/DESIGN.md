@@ -15,7 +15,7 @@ Inku is a writing workspace. Keep it quiet, legible, and light-only; let the wri
 | Dividers | `--color-hairline` | `#E7E5E4` |
 | Primary action hover | `--color-ink-hover` | `#292524` |
 
-**Rule:** no accent colors; color is reserved for state (error/success) only. No gradients, tinted badges, or decorative shadows. If a dialog is needed, allow one soft elevation.
+**Rule:** no accent colors in the UI chrome; color is reserved for state (error/success). Story covers are content and have their own palette below. No gradients, tinted badges, or decorative shadows in the UI chrome. If a dialog is needed, allow one soft elevation.
 
 ## Type
 
@@ -31,7 +31,25 @@ Inku is a writing workspace. Keep it quiet, legible, and light-only; let the wri
 - **Input:** Use a white surface, ink text, and a visible neutral boundary with 3:1 contrast. Keep labels visible and place help or errors next to the field.
 - **Hairline:** Use a single 1px neutral divider between regions, not to outline decorative cards or as the sole boundary of a control.
 - **Focus:** Show a 2px ink outline with a 2px offset on keyboard focus. Keep body text at AA contrast and keep focus outlines clear of clipping.
-- **Motion:** The signed-in workspace does not animate. On the public landing page, a quiet ink-dot field may breathe behind the hero; fade the dots away from the copy rather than tinting the canvas. Stop the field when the hero is out of view or the tab is hidden, offer a pause control, and render a static field for `prefers-reduced-motion`.
+- **Motion:** The signed-in workspace has no ambient or entrance motion. Shelf books may lift briefly on interaction as described below. On the public landing page, a quiet ink-dot field may breathe behind the hero; fade the dots away from the copy rather than tinting the canvas. Stop the field when the hero is out of view or the tab is hidden, offer a pause control, and render a static field for `prefers-reduced-motion`.
+
+## Library shelf and covers
+
+- Lay out the five story slots on neutral hairline shelves, three across on desktop and two at smaller widths (one on the narrowest screens). A plank under each row and a soft contact shadow ground the books; no imitation wood or background texture. Unused slots are quiet outlined buttons that create a story. At capacity, the New story control remains disabled with a visible explanation.
+- A hardcover has a front, a 32px spine and a visible top page edge. Use CSS perspective, cloth-grain gradients on the binding and paper lines on the page edge. Faces are decorative; the book's real link and actions button are in one semantic list item. Use the local serif for the story title, clamped to three lines on the front, and a small Inku imprint. Preserve full titles in accessible names.
+- On hover or keyboard focus, lift the book slightly and deepen the contact shadow. Reduced motion uses one near-front-facing, still-dimensional resting pose with no transform or shadow animation. Reveal story actions on hover or focus, and always show them for touch.
+- Covers default to Stone and can be changed along with the story title. The same eight named options appear in both languages. Stamping is cream `#F5F1E8`; darken the Ochre binding face with 7% black and keep its swatch at the base value so the small lettering meets AA contrast. Grain only darkens the binding.
+
+| Cover | Base color |
+| --- | --- |
+| Stone | `#57534E` |
+| Oxblood | `#7F1D1D` |
+| Forest | `#1F3D2B` |
+| Navy | `#1E3A5F` |
+| Ochre | `#8A6A2F` |
+| Plum | `#4A2E4A` |
+| Teal | `#1F4E4E` |
+| Charcoal | `#1C1917` |
 
 ## Landing preview
 

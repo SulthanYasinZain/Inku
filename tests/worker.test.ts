@@ -3,7 +3,7 @@ import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
-import type { StoryDetail, StoryList } from '../shared/contracts'
+import { STORY_COVER_COLORS, type StoryDetail, type StoryList } from '../shared/contracts'
 import { createAuth, type AuthEnv } from '../worker/auth'
 import app from '../worker/index'
 
@@ -13,6 +13,8 @@ const noStore = 'private, no-store'
 const googleFixture = { method: 'oauth', oauth: { providerId: 'google' } }
 let proxy: PlatformProxy<Pick<AuthEnv, 'DB'>>
 let env: AuthEnv
+const legacyStoryId = '00000000-0000-4000-8000-000000000003'
+let legacyCookie: string
 
 async function writer(email = `${crypto.randomUUID()}@example.test`) {
   const auth = await createAuth(env).$context
@@ -49,7 +51,13 @@ async function readStory(response: Response) {
 beforeAll(async () => {
   proxy = await getPlatformProxy({ persist: false, remoteBindings: false, envFiles: [] })
   env = { DB: proxy.env.DB, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret }
-  for (const file of ['0001_auth.sql', '0002_writing.sql']) {
+  for (const file of ['0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql']) {
+    if (file === '0003_story_cover.sql') {
+      const { user, cookie } = await writer()
+      legacyCookie = cookie
+      await env.DB.prepare('INSERT INTO stories VALUES (?, ?, 1, ?, 1, 1)')
+        .bind(legacyStoryId, user.id, 'Existing story').run()
+    }
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')
     await env.DB.batch(sql.split(';').map((statement) => statement.trim()).filter(Boolean)
       .map((statement) => env.DB.prepare(statement)))
@@ -149,7 +157,7 @@ it('enforces writing limits and ownership cascades in D1', async () => {
     emailVerified: true,
   }, googleFixture)
   const db = env.DB
-  const story = db.prepare('INSERT INTO stories VALUES (?, ?, ?, ?, 1, 1)')
+  const story = db.prepare('INSERT INTO stories (id, user_id, slot, title, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)')
   await expect(story.bind('invalid', user.id, 6, 'Story').run()).rejects.toThrow(/CHECK/)
   await story.bind('s', user.id, 1, 'Story').run()
   await expect(story.bind('duplicate', user.id, 1, 'Story').run()).rejects.toThrow(/UNIQUE/)
@@ -197,7 +205,7 @@ describe('private stories', () => {
     const timestamp = expect.any(Number)
     const metadata = { id: expect.any(String), createdAt: timestamp, updatedAt: timestamp }
     expect(story).toEqual({
-      ...metadata, title: 'Untitled', slot: 1,
+      ...metadata, title: 'Untitled', coverColor: 'stone', slot: 1,
       volumes: [{
         ...metadata, title: 'Volume 1', position: 1,
         chapters: [{ ...metadata, title: 'Chapter 1', position: 1, version: 1, schemaVersion: 1 }],
@@ -217,6 +225,7 @@ describe('private stories', () => {
     const detail = await stories(`/${story.id}`, 'GET', cookie)
     expect(detail.status).toBe(200)
     const outlined = await readStory(detail)
+    expect(outlined.coverColor).toBe('stone')
     expect(outlined.volumes.map((volume) => volume.position)).toEqual([1, 2])
     expect(outlined.volumes[0].chapters.map((chapter) => chapter.position)).toEqual([1, 2])
     expect(outlined.volumes[0].chapters[0]).toEqual(chapter)
@@ -227,7 +236,7 @@ describe('private stories', () => {
     expect(list.headers.get('Cache-Control')).toBe(noStore)
     expect(await list.json()).toEqual({
       stories: [{
-        id: story.id, title: story.title, slot: 1, createdAt: story.createdAt, updatedAt: story.updatedAt,
+        id: story.id, title: story.title, coverColor: 'stone', slot: 1, createdAt: story.createdAt, updatedAt: story.updatedAt,
         volumeCount: 2, chapterCount: 2,
       }],
       limit: 5,
@@ -297,12 +306,54 @@ describe('private stories', () => {
     const path = `/${story.id}`
     expect(await (await stories('', 'GET', b.cookie)).json()).toEqual({ stories: [], limit: 5 })
     await expectError(await stories(path, 'GET', b.cookie), 404, 'NOT_FOUND')
-    await expectError(await stories(path, 'PATCH', b.cookie, { title: 'Other title' }), 404, 'NOT_FOUND')
+    await expectError(await stories(path, 'PATCH', b.cookie, { title: 'Other title', coverColor: 'navy' }), 404, 'NOT_FOUND')
     await expectError(await stories(path, 'DELETE', b.cookie), 404, 'NOT_FOUND')
     const detail = await stories(path, 'GET', a.cookie)
     expect(detail.status).toBe(200)
-    expect((await readStory(detail)).title).toBe('Private')
+    expect(await readStory(detail)).toMatchObject({ title: 'Private', coverColor: 'stone' })
   })
+
+  it('defaults a pre-migration story to stone in both list and detail', async () => {
+    const list = await readJson<StoryList>(await stories('', 'GET', legacyCookie))
+    expect(list.stories).toMatchObject([{ id: legacyStoryId, title: 'Existing story', coverColor: 'stone' }])
+    const detail = await readStory(await stories(`/${legacyStoryId}`, 'GET', legacyCookie))
+    expect(detail).toMatchObject({ id: legacyStoryId, title: 'Existing story', coverColor: 'stone' })
+  })
+
+  it('updates cover and title independently or together, and persists only valid palette colors', async () => {
+    const { cookie } = await writer()
+    const created = await stories('', 'POST', cookie, { title: 'Original title', coverColor: 'plum' })
+    expect(created.status).toBe(201)
+    const story = await readStory(created)
+    expect(story.coverColor).toBe('plum')
+    const path = `/${story.id}`
+
+    for (const coverColor of STORY_COVER_COLORS) {
+      const colorOnly = await stories(path, 'PATCH', cookie, { coverColor })
+      expect(colorOnly.status).toBe(200)
+      expect(colorOnly.headers.get('Cache-Control')).toBe(noStore)
+      expect(await colorOnly.json()).toMatchObject({ story: { title: story.title, coverColor } })
+    }
+
+    const titleOnly = await stories(path, 'PATCH', cookie, { title: 'New title' })
+    expect(titleOnly.status).toBe(200)
+    expect(await titleOnly.json()).toMatchObject({ story: { title: 'New title', coverColor: 'charcoal' } })
+    const both = await stories(path, 'PATCH', cookie, { title: ' Final title ', coverColor: 'ochre' })
+    expect(both.status).toBe(200)
+    expect(await both.json()).toMatchObject({ story: { title: 'Final title', coverColor: 'ochre' } })
+
+    for (const coverColor of ['purple', 'Teal', '#57534E', '', null, 42, ['forest']]) {
+      await expectError(await stories('', 'POST', cookie, { coverColor }), 400, 'VALIDATION')
+      await expectError(await stories(path, 'PATCH', cookie, { title: 'Not saved', coverColor }), 400, 'VALIDATION')
+    }
+    await expectError(await stories(path, 'PATCH', cookie, { title: '', coverColor: 'plum' }), 400, 'VALIDATION')
+    await expectError(await stories(path, 'PATCH', cookie, { slot: 2 }), 400, 'VALIDATION')
+
+    const { stories: listed } = await readJson<StoryList>(await stories('', 'GET', cookie))
+    expect(listed).toMatchObject([{ id: story.id, title: 'Final title', coverColor: 'ochre' }])
+    expect(await readStory(await stories(path, 'GET', cookie)))
+      .toMatchObject({ id: story.id, title: 'Final title', coverColor: 'ochre' })
+  }, 15_000)
 
   it('trims titles, rejects invalid values, and sorts the list by last edit', async () => {
     const { cookie } = await writer()
@@ -324,7 +375,7 @@ describe('private stories', () => {
     const renamed = await stories(path, 'PATCH', cookie, { title: ` ${title} ` })
     expect(renamed.status).toBe(200)
     expect(await renamed.json()).toEqual({
-      story: { id: first.id, slot: 1, title, createdAt: first.createdAt, updatedAt: expect.any(Number) },
+      story: { id: first.id, slot: 1, title, coverColor: 'stone', createdAt: first.createdAt, updatedAt: expect.any(Number) },
     })
     const after = await stories('', 'GET', cookie)
     expect((await readJson<StoryList>(after)).stories[0]).toMatchObject({ id: first.id, title })

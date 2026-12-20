@@ -1,32 +1,42 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { STORY_TITLE_LIMIT, type StoryMetadata, type StorySummary } from '../../shared/contracts'
+import { STORY_COVER_COLORS, STORY_TITLE_LIMIT, type StoryMetadata, type StorySummary } from '../../shared/contracts'
+import type { Language } from '../i18n'
 import { buttonClass, detailClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError } from './api'
-import type { LibraryCopy } from './copy'
+import { coverColorNames, type LibraryCopy } from './copy'
 
-export type StoryAction = { kind: 'rename' | 'delete'; story: StorySummary }
+type StoryAction = 'actions' | 'rename' | 'cover' | 'delete'
 
-export function StoryDialog({ action, text, onUnauthorized, onDismiss, onSaved }: {
-  action: StoryAction
+export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, onSaved }: {
+  story: StorySummary
   text: LibraryCopy
+  language: Language
   onUnauthorized: () => void
   onDismiss: () => void
   onSaved: (story: StoryMetadata | null) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const initialFocus = useRef<HTMLElement>(null)
-  const [title, setTitle] = useState(action.story.title)
+  const [action, setAction] = useState<StoryAction>('actions')
+  const [title, setTitle] = useState(story.title)
+  const [coverColor, setCoverColor] = useState(story.coverColor)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'validation' | 'missing' | 'network'>()
-  const rename = action.kind === 'rename'
+  const editing = action === 'rename' || action === 'cover'
+  const heading = {
+    actions: text.storyActions, rename: text.renameHeading, cover: text.changeCover, delete: text.deleteHeading,
+  }[action]
 
   useEffect(() => {
     const dialog = dialogRef.current!
     dialog.showModal()
-    initialFocus.current?.focus()
-    if (initialFocus.current instanceof HTMLInputElement) initialFocus.current.select()
     return () => dialog.close()
   }, [])
+
+  useEffect(() => {
+    initialFocus.current?.focus()
+    if (initialFocus.current instanceof HTMLInputElement) initialFocus.current.select()
+  }, [action])
 
   function dismiss() {
     dialogRef.current?.close()
@@ -35,9 +45,9 @@ export function StoryDialog({ action, text, onUnauthorized, onDismiss, onSaved }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || action === 'actions') return
     const trimmed = title.trim()
-    if (rename && (!trimmed || Array.from(trimmed).length > STORY_TITLE_LIMIT)) {
+    if (editing && (!trimmed || Array.from(trimmed).length > STORY_TITLE_LIMIT)) {
       setError('validation')
       initialFocus.current?.focus()
       return
@@ -45,13 +55,16 @@ export function StoryDialog({ action, text, onUnauthorized, onDismiss, onSaved }
     setBusy(true)
     setError(undefined)
     try {
-      const path = storiesApi(action.story.id)
+      const path = storiesApi(story.id)
       let updated = null
-      if (rename) {
-        const { story } = await requestStoryApi<{ story: StoryMetadata }>(path, onUnauthorized, {
-          method: 'PATCH', title: trimmed,
+      if (editing) {
+        const body = action === 'cover'
+          ? { title: trimmed === story.title ? undefined : trimmed, coverColor }
+          : { title: trimmed }
+        const { story: savedStory } = await requestStoryApi<{ story: StoryMetadata }>(path, onUnauthorized, {
+          method: 'PATCH', body,
         })
-        updated = story
+        updated = savedStory
       } else {
         await requestStoryApi<void>(path, onUnauthorized, { method: 'DELETE' })
       }
@@ -68,15 +81,29 @@ export function StoryDialog({ action, text, onUnauthorized, onDismiss, onSaved }
     <dialog
       ref={dialogRef}
       aria-labelledby="story-dialog-heading"
-      aria-describedby={rename ? undefined : 'story-delete-warning'}
+      aria-describedby={action === 'delete' ? 'story-delete-warning' : action === 'actions' ? 'story-actions-title' : undefined}
       onCancel={(event) => { event.preventDefault(); if (!busy) dismiss() }}
       className="m-auto max-h-[calc(100dvh-2.5rem)] w-[calc(100%-2.5rem)] max-w-md overflow-auto rounded-lg border border-hairline bg-surface p-6 text-ink shadow-[0_12px_32px_#1c19171f] backdrop:bg-ink/30"
     >
       <form onSubmit={submit}>
         <h2 id="story-dialog-heading" className="font-serif text-2xl leading-heading tracking-heading">
-          {rename ? text.renameHeading : text.deleteHeading}
+          {heading}
         </h2>
-        {rename ? (
+        {action === 'actions' && (
+          <>
+            <p id="story-actions-title" className={`mt-2 wrap-anywhere ${detailClass}`}><bdi>{story.title}</bdi></p>
+            <div className="mt-5 grid gap-1 border-t border-hairline pt-2">
+              <button ref={(element) => { initialFocus.current = element }} type="button"
+                className={`${quietClass} justify-start px-3 text-sm`}
+                onClick={() => setAction('rename')}>{text.rename}</button>
+              <button type="button" className={`${quietClass} justify-start px-3 text-sm`}
+                onClick={() => setAction('cover')}>{text.changeCover}</button>
+              <button type="button" className={`${quietClass} justify-start px-3 text-sm`}
+                onClick={() => setAction('delete')}>{text.delete}</button>
+            </div>
+          </>
+        )}
+        {editing && (
           <div className="mt-5">
             <label className="block text-sm font-semibold" htmlFor="story-title">{text.title}</label>
             <input
@@ -90,27 +117,48 @@ export function StoryDialog({ action, text, onUnauthorized, onDismiss, onSaved }
               onChange={(event) => { setTitle(event.target.value); setError(undefined) }}
             />
           </div>
-        ) : (
+        )}
+        {action === 'cover' && (
+          <fieldset className="mt-5 min-w-0" disabled={busy}>
+            <legend className="text-sm font-semibold">{text.coverColor}</legend>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {STORY_COVER_COLORS.map((color) => (
+                <label key={color} className="cover-swatch">
+                  <input className="sr-only" type="radio" name="cover-color" value={color}
+                    checked={color === coverColor} onChange={() => setCoverColor(color)} />
+                  <span className="cover-swatch-chip" data-cover-color={color} aria-hidden="true" />
+                  <span>{coverColorNames[language][color]}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {action === 'delete' && (
           <>
-            <p className="mt-3 wrap-anywhere font-semibold"><bdi>{action.story.title}</bdi></p>
+            <p className="mt-3 wrap-anywhere font-semibold"><bdi>{story.title}</bdi></p>
             <p id="story-delete-warning" className={`mt-2 ${detailClass}`}>{text.deleteWarning}</p>
           </>
         )}
         {error && <p id="story-action-error" role="alert" className={`mt-3 ${detailClass}`}>
           {error === 'validation' ? text.titleHelp(STORY_TITLE_LIMIT)
-            : error === 'missing' ? text.unavailable : rename ? text.renameError : text.deleteError}
+            : error === 'missing' ? text.unavailable
+            : { actions: text.unavailable, rename: text.renameError, cover: text.coverError, delete: text.deleteError }[action]}
         </p>}
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           <button
-            ref={rename ? undefined : (element) => { initialFocus.current = element }}
+            ref={action === 'delete' ? (element) => { initialFocus.current = element } : undefined}
             type="button"
             className={`${quietClass} px-4 text-sm`}
             onClick={dismiss}
             disabled={busy}
           >{text.cancel}</button>
-          <button type="submit" className={buttonClass} disabled={busy}>
-            {rename ? (busy ? text.savingName : text.saveName) : (busy ? text.deleting : text.confirmDelete)}
-          </button>
+          {action !== 'actions' && (
+            <button type="submit" className={buttonClass} disabled={busy}>
+              {action === 'rename' ? (busy ? text.savingName : text.saveName)
+                : action === 'cover' ? (busy ? text.savingCover : text.saveCover)
+                : (busy ? text.deleting : text.confirmDelete)}
+            </button>
+          )}
         </div>
       </form>
     </dialog>

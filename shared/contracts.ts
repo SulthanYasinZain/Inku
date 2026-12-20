@@ -1,9 +1,18 @@
 export const STORY_LIMIT = 5
 export const STORY_TITLE_LIMIT = 200
+export const STORY_COVER_COLORS = ['stone', 'oxblood', 'forest', 'navy', 'ochre', 'plum', 'teal', 'charcoal'] as const
+
+export type StoryCoverColor = (typeof STORY_COVER_COLORS)[number]
+
+export interface StoryChanges {
+  title?: string
+  coverColor?: StoryCoverColor
+}
 
 export interface StoryMetadata {
   id: string
   title: string
+  coverColor: StoryCoverColor
   slot: number
   createdAt: number
   updatedAt: number

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { StoryChanges } from '../../shared/contracts'
 
 const storyRoute = /^\/stories\/([a-z0-9-]+)\/?$/i
 
@@ -23,14 +24,14 @@ export class StoryApiError extends Error {
 export async function requestStoryApi<T>(
   path: string,
   onUnauthorized: () => void,
-  options: { method?: 'POST' | 'PATCH' | 'DELETE'; title?: string; signal?: AbortSignal } = {},
+  options: { method?: 'POST' | 'PATCH' | 'DELETE'; body?: StoryChanges; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const { method, title, signal } = options
+  const { method, body, signal } = options
   const response = await fetch(path, {
     method,
     signal,
-    headers: title === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: title === undefined ? undefined : JSON.stringify({ title }),
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) {
     if (response.status === 401 && !signal?.aborted) onUnauthorized()

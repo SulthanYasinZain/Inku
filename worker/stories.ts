@@ -1,7 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import {
-  STORY_LIMIT, STORY_TITLE_LIMIT, type ChapterMetadata, type StoryMetadata,
-  type StorySummary, type VolumeMetadata,
+  STORY_COVER_COLORS, STORY_LIMIT, STORY_TITLE_LIMIT, type ChapterMetadata, type StoryChanges,
+  type StoryCoverColor, type StoryMetadata, type StorySummary, type VolumeMetadata,
 } from '../shared/contracts'
 import { apiError, type ApiEnv } from './api'
 import { createAuth } from './auth'
@@ -9,7 +9,7 @@ import { createAuth } from './auth'
 const routes = new Hono<ApiEnv>()
 const bodyLimit = 16 * 1024
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
-const storyFields = 'id, title, slot, created_at AS createdAt, updated_at AS updatedAt'
+const storyFields = 'id, title, cover_color AS coverColor, slot, created_at AS createdAt, updated_at AS updatedAt'
 const emptyChapter = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] })
 
 const checkOrigin: MiddlewareHandler<ApiEnv> = async (c, next) => {
@@ -61,15 +61,23 @@ function hasJsonType(c: Context<ApiEnv>) {
   return c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase() === 'application/json'
 }
 
-function readTitle(c: Context<ApiEnv>, fallback?: string) {
+function readChanges(c: Context<ApiEnv>): StoryChanges | undefined {
   if (!hasJsonType(c) || !c.var.mutationBody) return
   try {
     const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(c.var.mutationBody))
     if (!body || typeof body !== 'object' || Array.isArray(body)) return
-    if (!('title' in body)) return fallback
-    if (typeof body.title !== 'string') return
-    const title = body.title.trim()
-    if (title && Array.from(title).length <= STORY_TITLE_LIMIT) return title
+    const changes: StoryChanges = {}
+    if ('title' in body) {
+      if (typeof body.title !== 'string') return
+      const title = body.title.trim()
+      if (!title || Array.from(title).length > STORY_TITLE_LIMIT) return
+      changes.title = title
+    }
+    if ('coverColor' in body) {
+      if (typeof body.coverColor !== 'string' || !STORY_COVER_COLORS.includes(body.coverColor as StoryCoverColor)) return
+      changes.coverColor = body.coverColor as StoryCoverColor
+    }
+    return changes
   } catch {
     // Malformed JSON and invalid UTF-8 use the same validation response.
   }
@@ -89,8 +97,8 @@ routes.get('/api/stories', requireSession, async (c) => {
 })
 
 routes.post('/api/stories', ...mutation, async (c) => {
-  const title = readTitle(c, 'Untitled')
-  if (!title) return apiError(c, 'VALIDATION')
+  const changes = readChanges(c)
+  if (!changes) return apiError(c, 'VALIDATION')
 
   const { DB } = c.env
   const userId = c.var.userId
@@ -110,12 +118,12 @@ routes.post('/api/stories', ...mutation, async (c) => {
   const [created] = await DB.batch<StoryMetadata>([
     DB.prepare(`
       WITH slots(slot) AS (VALUES (1), (2), (3), (4), (5))
-      INSERT INTO stories (id, user_id, slot, title, created_at, updated_at)
-      SELECT ?1, ?2, slots.slot, ?3, ?4, ?4 FROM slots
+      INSERT INTO stories (id, user_id, slot, title, created_at, updated_at, cover_color)
+      SELECT ?1, ?2, slots.slot, ?3, ?4, ?4, ?5 FROM slots
       WHERE NOT EXISTS (SELECT 1 FROM stories WHERE user_id = ?2 AND slot = slots.slot)
       ORDER BY slots.slot LIMIT 1
       RETURNING ${storyFields}
-    `).bind(storyId, userId, title, now),
+    `).bind(storyId, userId, changes.title ?? 'Untitled', now, changes.coverColor ?? 'stone'),
     DB.prepare(`
       INSERT INTO volumes (id, story_id, position, title, created_at, updated_at)
       SELECT ?, id, ?, ?, ?, ? FROM stories WHERE id = ? AND user_id = ? AND changes() = 1
@@ -166,11 +174,12 @@ routes.get('/api/stories/:id', requireSession, async (c) => {
 routes.patch('/api/stories/:id', ...mutation, async (c) => {
   const id = c.req.param('id')
   if (!uuid.test(id)) return apiError(c, 'NOT_FOUND')
-  const title = readTitle(c)
-  if (!title) return apiError(c, 'VALIDATION')
+  const changes = readChanges(c)
+  if (!changes || (changes.title === undefined && changes.coverColor === undefined)) return apiError(c, 'VALIDATION')
   const story = await c.env.DB.prepare(`
-    UPDATE stories SET title = ?, updated_at = ? WHERE id = ? AND user_id = ? RETURNING ${storyFields}
-  `).bind(title, Date.now(), id, c.var.userId).first<StoryMetadata>()
+    UPDATE stories SET title = COALESCE(?, title), cover_color = COALESCE(?, cover_color), updated_at = ?
+    WHERE id = ? AND user_id = ? RETURNING ${storyFields}
+  `).bind(changes.title ?? null, changes.coverColor ?? null, Date.now(), id, c.var.userId).first<StoryMetadata>()
   if (!story) return apiError(c, 'NOT_FOUND')
   return c.json({ story })
 })

@@ -1,4 +1,16 @@
+import type { StoryCoverColor } from '../../shared/contracts'
 import type { Language } from '../i18n'
+
+export const coverColorNames = {
+  id: {
+    stone: 'Abu batu', oxblood: 'Merah tua', forest: 'Hijau hutan', navy: 'Biru laut',
+    ochre: 'Oker', plum: 'Ungu prem', teal: 'Hijau kebiruan', charcoal: 'Arang',
+  },
+  en: {
+    stone: 'Stone', oxblood: 'Oxblood', forest: 'Forest', navy: 'Navy',
+    ochre: 'Ochre', plum: 'Plum', teal: 'Teal', charcoal: 'Charcoal',
+  },
+} satisfies Record<Language, Record<StoryCoverColor, string>>
 
 export const libraryCopy = {
   id: {
@@ -6,13 +18,19 @@ export const libraryCopy = {
     emptyTitle: 'Belum ada cerita',
     emptyNote: 'Buat cerita untuk memulai dengan satu volume dan satu bab.',
     newStory: 'Cerita baru',
+    emptySlot: 'Slot kosong',
     creating: 'Membuat cerita…',
     untitled: 'Tanpa judul',
-    capacity: (count: number, limit: number) => `${count} dari ${limit}`,
+    capacity: (count: number, limit: number) => `${count} dari ${limit} cerita`,
     atCapacity: 'Hapus satu cerita yang ada sebelum membuat cerita baru.',
     lastEdited: 'Terakhir diedit',
     chapterCount: (count: number) => `${count} bab`,
     open: 'Buka',
+    storyActions: 'Pilihan cerita',
+    changeCover: 'Ubah sampul',
+    coverColor: 'Warna sampul',
+    saveCover: 'Simpan',
+    savingCover: 'Menyimpan…',
     rename: 'Ubah judul',
     renameHeading: 'Ubah judul cerita',
     title: 'Judul cerita',
@@ -32,6 +50,7 @@ export const libraryCopy = {
     libraryError: 'Ceritamu tidak dapat dimuat.',
     createError: 'Cerita tidak dapat dibuat. Coba lagi.',
     renameError: 'Judul tidak dapat disimpan. Coba lagi.',
+    coverError: 'Sampul tidak dapat disimpan. Coba lagi.',
     deleteError: 'Cerita tidak dapat dihapus. Coba lagi.',
     retry: 'Coba lagi',
     back: 'Kembali ke perpustakaan',
@@ -47,13 +66,19 @@ export const libraryCopy = {
     emptyTitle: 'No stories yet',
     emptyNote: 'Create a story to start with one volume and one chapter.',
     newStory: 'New story',
+    emptySlot: 'Empty slot',
     creating: 'Creating story…',
     untitled: 'Untitled',
-    capacity: (count: number, limit: number) => `${count} of ${limit}`,
+    capacity: (count: number, limit: number) => `${count} of ${limit} stories`,
     atCapacity: 'Delete an existing story before creating another.',
     lastEdited: 'Last edited',
     chapterCount: (count: number) => `${count} ${count === 1 ? 'chapter' : 'chapters'}`,
     open: 'Open',
+    storyActions: 'Story actions',
+    changeCover: 'Change cover',
+    coverColor: 'Cover color',
+    saveCover: 'Save',
+    savingCover: 'Saving…',
     rename: 'Rename',
     renameHeading: 'Rename story',
     title: 'Story title',
@@ -73,6 +98,7 @@ export const libraryCopy = {
     libraryError: 'We couldn’t load your stories.',
     createError: 'We couldn’t create the story. Try again.',
     renameError: 'We couldn’t save the title. Try again.',
+    coverError: 'We couldn’t save the cover. Try again.',
     deleteError: 'We couldn’t delete the story. Try again.',
     retry: 'Try again',
     back: 'Back to library',
