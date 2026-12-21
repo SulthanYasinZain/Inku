@@ -45,7 +45,8 @@ Routes:
 - GET, POST /api/stories; GET, PATCH, DELETE /api/stories/:id
 - POST /api/stories/:id/volumes; PATCH /api/volumes/:id
 - POST /api/volumes/:id/chapters; POST /api/volumes/:id/chapters/recover; GET, PUT /api/chapters/:id
-- Planned: GET /api/stories/:id/export (cursor-paginated, 4 chapters/request); POST /api/ai/continue
+- GET /api/stories/:id/export (up to four saved chapters per page)
+- Planned: POST /api/ai/continue
 
 Read the ordered outline (including counts and chapter versions) from GET /api/stories/:id; it never includes content. Volume and chapter creation are separate append operations. The workspace creates the first chapter after creating a volume; if the second request fails, it keeps the volume and offers Add chapter again.
 
@@ -77,7 +78,15 @@ Transient session refetch failures do not unmount an open editor. A chapter API 
 
 Without Web Locks, two tabs may recover the same writer. Before replacing or clearing its device slot, the editor compares the stored snapshot with the one it last observed inside the same IndexedDB transaction. It also checks for a discard marker before automatic upload. Without BroadcastChannel, peer checks are reported as unavailable, not as successful.
 
-Deferred: whole-story export and AI. This is not collaborative editing; the server version check remains the final cloud write guard. Page termination and browser storage failures can prevent local persistence; export while the draft is still visible if the browser cannot store it.
+This is not collaborative editing; the server version check remains the final cloud write guard. Page termination and browser storage failures can prevent local persistence; download the draft while it is still visible if the browser cannot store it.
+
+## Manuscript export and chapter size
+
+Milestone 9 adds **Export** to the shelf's story actions and to the editor. A whole-story `.txt` is the account-saved version, not a merge with pending device drafts or conflict copies. In the editor, export first flushes any pending edits in the actively owned chapter. If that chapter cannot sync, the export stops before reading the outline and offers the visible chapter instead. A passive tab can download only the saved chapter it displays; it never reads another tab's draft.
+
+Each whole-story attempt requests a fresh `GET /api/stories/:id` outline with the current account precondition and uses it as a point-in-time manifest. `GET /api/stories/:id/export` returns `{chapters, nextCursor}`; each ChapterDetail also includes `volumePosition`. Continue with `?cursor=<volumePosition>:<chapterPosition>` using the last returned pair if more chapters remain. The client walks the ordered manifest and rejects missing, duplicate, reordered, malformed, unsupported, or changed chapters, and invalid or non-advancing cursors. It converts one page of chapter JSON at a time into plain-text Blob parts, using the manifest for the story and volume headings (including empty volumes). The final UTF-8 file includes chapter titles, prose headings, paragraphs and hard breaks; it excludes markup and interface labels. Download starts only after every page validates. Dismissal, session change, or request failure never yields a partial file; retry starts with a fresh outline.
+
+The standalone chapter download reads the currently visible title and prose without waiting for a save, reaching the network, or modifying recovery. It is available while offline and when a chapter is too large or not backed up. The editor warns at 400,000 serialized UTF-8 JSON bytes and offers **Continue in a new chapter** in the same volume. That action uses the existing guarded save/append/navigation flow. Above 500,000 bytes cloud sync is blocked, but none of the local text is truncated or automatically split. Keep the full draft on this device before continuing, or download a copy and return to shorten the original if device storage failed. Creating the new chapter requires a connection.
 
 ## AI grounding
 

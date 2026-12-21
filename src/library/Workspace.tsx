@@ -123,6 +123,7 @@ function Library({ text, language, userId, onUnauthorized }: {
         story={actionStory}
         text={text}
         language={language}
+        userId={userId}
         onUnauthorized={onUnauthorized}
         onDismiss={() => closeStoryDialog(true)}
         onSaved={updateList}

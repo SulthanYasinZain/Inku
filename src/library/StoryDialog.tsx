@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { STORY_COVER_COLORS, STORY_TITLE_LIMIT, type StoryMetadata, type StorySummary } from '../../shared/contracts'
+import { ExportActions, exportCopy } from '../editor/ExportActions'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError } from './api'
 import { coverColorNames, type LibraryCopy } from './copy'
 
-type StoryAction = 'actions' | 'rename' | 'cover' | 'delete'
+type StoryAction = 'actions' | 'rename' | 'cover' | 'delete' | 'export'
 
-export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, onSaved }: {
+export function StoryDialog({ story, text, language, userId, onUnauthorized, onDismiss, onSaved }: {
   story: StorySummary
   text: LibraryCopy
   language: Language
+  userId: string
   onUnauthorized: () => void
   onDismiss: () => void
   onSaved: (story: StoryMetadata | null) => void
@@ -23,8 +25,10 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'validation' | 'missing' | 'network'>()
   const editing = action === 'rename' || action === 'cover'
+  const exportText = exportCopy[language]
   const heading = {
     actions: text.storyActions, rename: text.renameHeading, cover: text.changeCover, delete: text.deleteHeading,
+    export: exportText.heading,
   }[action]
 
   useEffect(() => {
@@ -45,7 +49,7 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || action === 'actions') return
+    if (busy || action === 'actions' || action === 'export') return
     const trimmed = title.trim()
     if (editing && (!trimmed || Array.from(trimmed).length > STORY_TITLE_LIMIT)) {
       setError('validation')
@@ -81,7 +85,8 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
     <dialog
       ref={dialogRef}
       aria-labelledby="story-dialog-heading"
-      aria-describedby={action === 'delete' ? 'story-delete-warning' : action === 'actions' ? 'story-actions-title' : undefined}
+      aria-describedby={action === 'delete' ? 'story-delete-warning' : action === 'actions' ? 'story-actions-title'
+        : action === 'export' ? 'story-export-description' : undefined}
       onCancel={(event) => { event.preventDefault(); if (!busy) dismiss() }}
       className="m-auto max-h-[calc(100dvh-2.5rem)] w-[calc(100%-2.5rem)] max-w-md overflow-auto rounded-lg border border-hairline bg-surface p-6 text-ink shadow-[0_12px_32px_#1c19171f] backdrop:bg-ink/30"
     >
@@ -99,10 +104,17 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
               <button type="button" className={`${quietClass} justify-start px-3 text-sm`}
                 onClick={() => setAction('cover')}>{text.changeCover}</button>
               <button type="button" className={`${quietClass} justify-start px-3 text-sm`}
+                onClick={() => setAction('export')}>{exportText.action}</button>
+              <button type="button" className={`${quietClass} justify-start px-3 text-sm`}
                 onClick={() => setAction('delete')}>{text.delete}</button>
             </div>
           </>
         )}
+        {action === 'export' && <ExportActions storyId={story.id} text={exportText} cancelText={text.cancel}
+          descriptionId="story-export-description" onClose={dismiss} isCurrent={() => !!dialogRef.current?.open}
+          read={(path, signal) => requestStoryApi(path, onUnauthorized, {
+            userId, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          })} />}
         {editing && (
           <div className="mt-5">
             <label className="block text-sm font-semibold" htmlFor="story-title">{text.title}</label>
@@ -142,9 +154,10 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
         {error && <p id="story-action-error" role="alert" className={`mt-3 ${detailClass}`}>
           {error === 'validation' ? text.titleHelp(STORY_TITLE_LIMIT)
             : error === 'missing' ? text.unavailable
-            : { actions: text.unavailable, rename: text.renameError, cover: text.coverError, delete: text.deleteError }[action]}
+            : { actions: text.unavailable, rename: text.renameError, cover: text.coverError, delete: text.deleteError,
+              export: exportText.failed }[action]}
         </p>}
-        <div className="mt-6 flex flex-wrap justify-end gap-2">
+        {action !== 'export' && <div className="mt-6 flex flex-wrap justify-end gap-2">
           <button
             ref={action === 'delete' ? (element) => { initialFocus.current = element } : undefined}
             type="button"
@@ -159,7 +172,7 @@ export function StoryDialog({ story, text, language, onUnauthorized, onDismiss, 
                 : (busy ? text.deleting : text.confirmDelete)}
             </button>
           )}
-        </div>
+        </div>}
       </form>
     </dialog>
   )

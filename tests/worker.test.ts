@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
 import {
   STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved,
-  type StoryDetail, type StoryList, type VolumeMetadata,
+  type StoryDetail, type StoryExportPage, type StoryList, type VolumeMetadata,
 } from '../shared/contracts'
 import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes } from '../shared/document'
 import { createAuth, type AuthEnv } from '../worker/auth'
@@ -446,6 +446,105 @@ describe('private stories', integration, () => {
     await expectError(await app.request(path, {
       method: 'DELETE', headers: { cookie },
     }, env), 403, 'FORBIDDEN_ORIGIN')
+  })
+})
+
+describe('private story export', integration, () => {
+  function getPage(id: string, cookie?: string, query = '', expectedUser?: string) {
+    const headers = new Headers()
+    if (cookie) headers.set('cookie', cookie)
+    if (expectedUser !== undefined) headers.set('X-Inku-User', expectedUser)
+    return app.request(`${origin}/api/stories/${id}/export${query}`, { headers }, env)
+  }
+
+  it('checks the persisted session and account precondition and conceals missing or foreign stories on every page', async () => {
+    const owner = await writer()
+    const other = await writer()
+    const story = await readStory(await stories('', 'POST', owner.cookie, { title: 'Private manuscript' }))
+    await expectError(await getPage(story.id, undefined, '', owner.user.id), 401, 'UNAUTHENTICATED')
+    await expectError(await getPage(story.id, `${owner.cookie}bad`), 401, 'UNAUTHENTICATED')
+    await expectError(await getPage(story.id, other.cookie, '?cursor=1:1', owner.user.id), 401, 'UNAUTHENTICATED')
+    await expectError(await getPage(story.id, owner.cookie, '?cursor=1:1', other.user.id), 401, 'UNAUTHENTICATED')
+    for (const query of ['', '?cursor=1:1']) {
+      await expectError(await getPage(story.id, other.cookie, query, other.user.id), 404, 'NOT_FOUND')
+      await expectError(await getPage(crypto.randomUUID(), owner.cookie, query), 404, 'NOT_FOUND')
+    }
+    await expectError(await getPage('bad-id', owner.cookie), 404, 'NOT_FOUND')
+
+    const own = await getPage(story.id, owner.cookie, '?cursor=1:1', owner.user.id)
+    expect(own.status).toBe(200)
+    expect(own.headers.get('Cache-Control')).toBe(noStore)
+    expect(await own.json()).toEqual({ chapters: [], nextCursor: null })
+
+    const empty = await readStory(await stories('', 'POST', owner.cookie, {}))
+    await env.DB.prepare('DELETE FROM volumes WHERE story_id = ?').bind(empty.id).run()
+    const emptyPage = await getPage(empty.id, owner.cookie)
+    expect(emptyPage.status).toBe(200)
+    expect(emptyPage.headers.get('Cache-Control')).toBe(noStore)
+    expect(await emptyPage.json()).toEqual({ chapters: [], nextCursor: null })
+    await expectError(await getPage(empty.id, other.cookie), 404, 'NOT_FOUND')
+
+    expect((await stories(`/${story.id}`, 'DELETE', owner.cookie)).status).toBe(204)
+    await expectError(await getPage(story.id, owner.cookie, '?cursor=1:1'), 404, 'NOT_FOUND')
+  })
+
+  it('returns only four ordered chapter details at a time, crossing gaps and empty volumes', async () => {
+    const { user, cookie } = await writer()
+    const story = await readStory(await stories('', 'POST', cookie, { title: 'Private manuscript' }))
+    const volumes = new Map([12, 4, 7, 1].map((position) => [position, crypto.randomUUID()]))
+    const chapters = [[1, 1], [1, 3], [7, 2], [7, 5], [7, 8], [12, 2], [12, 6], [12, 10]]
+      .map(([volumePosition, position], index): StoryExportPage['chapters'][number] => ({
+        id: crypto.randomUUID(), storyId: story.id, volumeId: volumes.get(volumePosition)!,
+        volumePosition, position, title: `Bab ${index + 1}`, schemaVersion: 1, version: index + 1, updatedAt: 42,
+        content: {
+          type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Naskah ${index + 1}: Fajar 🪶 界 é` }] }],
+        },
+      }))
+    const db = env.DB
+    await db.batch([
+      db.prepare('DELETE FROM volumes WHERE story_id = ?').bind(story.id),
+      ...Array.from(volumes, ([position, id]) => db.prepare('INSERT INTO volumes VALUES (?, ?, ?, ?, 1, 1)')
+        .bind(id, story.id, position, `Private volume ${position}`)),
+      ...chapters.slice().reverse().map((chapter) => db.prepare(`
+        INSERT INTO chapters VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `).bind(chapter.id, chapter.volumeId, chapter.position, chapter.title, JSON.stringify(chapter.content),
+        chapter.schemaVersion, chapter.version, chapter.updatedAt)),
+    ])
+
+    const first = await getPage(story.id, cookie, '', user.id)
+    expect(first.status).toBe(200)
+    expect(first.headers.get('Cache-Control')).toBe(noStore)
+    const page = await readJson<StoryExportPage>(first)
+    expect(page).toEqual({ chapters: chapters.slice(0, 4), nextCursor: '7:5' })
+    const second = await getPage(story.id, cookie, `?cursor=${encodeURIComponent(page.nextCursor!)}`, user.id)
+    expect(second.status).toBe(200)
+    expect(second.headers.get('Cache-Control')).toBe(noStore)
+    expect(await second.json()).toEqual({ chapters: chapters.slice(4), nextCursor: null })
+    // A keyset boundary needn't be a real chapter. The end of a volume skips to the next nonempty volume.
+    expect(await (await getPage(story.id, cookie, '?cursor=7:6')).json())
+      .toEqual({ chapters: chapters.slice(4), nextCursor: null })
+    expect(await (await getPage(story.id, cookie, '?cursor=7:8')).json())
+      .toEqual({ chapters: chapters.slice(5), nextCursor: null })
+    expect(await (await getPage(story.id, cookie, `?cursor=${Number.MAX_SAFE_INTEGER}:1`)).json())
+      .toEqual({ chapters: [], nextCursor: null })
+
+    for (const path of ['', `/${story.id}`]) {
+      const metadata = await (await stories(path, 'GET', cookie)).text()
+      expect(metadata).not.toMatch(/"content(?:Json)?"|Naskah|user_id|userId/)
+    }
+  })
+
+  it('rejects malformed, out-of-range and repeated cursor values', async () => {
+    const { cookie } = await writer()
+    const story = await readStory(await stories('', 'POST', cookie, {}))
+    for (const query of [
+      'cursor', 'cursor=', 'cursor=1', 'cursor=:2', 'cursor=1:2:3', 'cursor=0:2', 'cursor=1:0',
+      'cursor=-1:2', 'cursor=%2B1:2', 'cursor=01:2', 'cursor=1.0:2', 'cursor=1e0:2',
+      'cursor=1:2%20', 'cursor=1:2%0A', 'cursor=1:%FF',
+      'cursor=9007199254740992:2', 'cursor=1:9007199254740992', 'cursor=1:2&curs%6fr=1:2',
+    ]) {
+      await expectError(await getPage(story.id, cookie, `?${query}`), 400, 'VALIDATION')
+    }
   })
 })
 

@@ -1,12 +1,18 @@
-import type { RecoveryDraft } from './recovery'
-import { plainText } from './recoveryCopy'
+import type { ProseDocument } from '../../shared/document'
+import { chapterTextBlob, textFileName } from './recoveryCopy'
 
-export function downloadDraft(draft: Pick<RecoveryDraft, 'title' | 'content'>) {
-  const url = URL.createObjectURL(new Blob([plainText(draft.title, draft.content)], { type: 'text/plain;charset=utf-8' }))
+export function downloadText(title: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  const name = draft.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().replace(/[. ]+$/, '')
-  link.download = `${Array.from(name || 'Inku').slice(0, 100).join('')}.txt`
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  link.download = textFileName(title)
+  try {
+    link.click()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
+export function downloadDraft({ title, content }: { title: string; content: ProseDocument }) {
+  downloadText(title, chapterTextBlob(title, content))
 }

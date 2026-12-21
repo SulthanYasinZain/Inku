@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import {
   normalizeTitle, STORY_COVER_COLORS, STORY_LIMIT, type ChapterMetadata, type StoryChanges,
-  type StoryCoverColor, type StoryMetadata, type StorySummary, type VolumeMetadata, type VolumeOutline,
+  type StoryCoverColor, type StoryExportPage, type StoryMetadata, type StorySummary, type VolumeMetadata, type VolumeOutline,
 } from '../shared/contracts'
 import { DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION } from '../shared/document'
 import { apiError, hasJsonType, mutation, readJsonObject, requireSession, uuid, type ApiEnv } from './api'
@@ -9,6 +9,10 @@ import { apiError, hasJsonType, mutation, readJsonObject, requireSession, uuid, 
 const routes = new Hono<ApiEnv>()
 const storyFields = 'id, title, cover_color AS coverColor, slot, created_at AS createdAt, updated_at AS updatedAt'
 const emptyChapter = JSON.stringify(DEFAULT_DOC)
+const exportPageSize = 4
+
+type ExportChapter = StoryExportPage['chapters'][number]
+type ExportRow = (Omit<ExportChapter, 'content'> & { contentJson: string; hasMore: number }) | { id: null }
 
 function readChanges(c: Context<ApiEnv>): StoryChanges | undefined {
   const body = readJsonObject(c)
@@ -116,6 +120,52 @@ routes.get('/api/stories/:id', requireSession, async (c) => {
     }
   }
   return c.json({ story: { ...story, volumeCount: volumes.length, chapterCount: chapterResult.results.length, volumes } })
+})
+
+routes.get('/api/stories/:id/export', requireSession, async (c) => {
+  const id = c.req.param('id')
+  if (!uuid.test(id)) return apiError(c, 'NOT_FOUND')
+
+  const cursors = new URL(c.req.url).searchParams.getAll('cursor')
+  const [cursor] = cursors
+  if (cursors.length > 1 || (cursor !== undefined && !/^[1-9]\d{0,15}:[1-9]\d{0,15}$/.test(cursor))) {
+    return apiError(c, 'VALIDATION')
+  }
+  const [volumePosition, chapterPosition] = (cursor ?? '0:0').split(':').map(Number)
+  if (!Number.isSafeInteger(volumePosition) || !Number.isSafeInteger(chapterPosition)) return apiError(c, 'VALIDATION')
+
+  // Find up to five keys without reading prose, then fetch content for the first four only.
+  // The owned story survives the left join on an empty page; missing or foreign stories don't.
+  const { results: rows } = await c.env.DB.prepare(`
+    WITH owned_story AS (
+      SELECT id FROM stories WHERE id = ?1 AND user_id = ?2
+    ), page_keys AS MATERIALIZED (
+      SELECT v.id AS volumeId, v.position AS volumePosition, c.position
+      FROM owned_story s JOIN volumes v ON v.story_id = s.id JOIN chapters c ON c.volume_id = v.id
+      WHERE v.position >= ?3 AND c.position > CASE WHEN v.position = ?3 THEN ?4 ELSE 0 END
+      ORDER BY v.position, c.position LIMIT ?5 + 1
+    ), page AS MATERIALIZED (
+      SELECT volumeId, volumePosition, position FROM page_keys
+      ORDER BY volumePosition, position LIMIT ?5
+    )
+    SELECT c.id, s.id AS storyId, p.volumeId, p.volumePosition, p.position, c.title,
+      c.schema_version AS schemaVersion, c.version, c.updated_at AS updatedAt, c.content_json AS contentJson,
+      (SELECT count(*) FROM page_keys) > ?5 AS hasMore
+    FROM owned_story s LEFT JOIN page p ON true
+    LEFT JOIN chapters c ON c.volume_id = p.volumeId AND c.position = p.position
+    ORDER BY p.volumePosition, p.position
+  `).bind(id, c.var.userId, volumePosition, chapterPosition, exportPageSize).all<ExportRow>()
+  const last = rows.at(-1)
+  if (!last) return apiError(c, 'NOT_FOUND')
+  const page: StoryExportPage = {
+    chapters: rows.flatMap((row) => {
+      if (row.id === null) return []
+      const { contentJson, hasMore: _hasMore, ...chapter } = row
+      return [{ ...chapter, content: JSON.parse(contentJson) as ExportChapter['content'] }]
+    }),
+    nextCursor: last.id !== null && last.hasMore ? `${last.volumePosition}:${last.position}` : null,
+  }
+  return c.json(page)
 })
 
 routes.patch('/api/stories/:id', ...mutation(), async (c) => {

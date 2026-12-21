@@ -20,6 +20,7 @@ import { ProseSurface, RenameIcon } from './ProseSurface'
 import { discardDraft, fallbackDraftStore, readDraft, removeDraft, writeDraft, type RecoveryDraft } from './recovery'
 import { acquireChapterLease, watchSessionEditors, type ChapterLease } from './locks'
 import { downloadDraft } from './downloadDraft'
+import { ExportActions, exportCopy } from './ExportActions'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
 
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
@@ -51,7 +52,8 @@ function WritingBar({ title, library, languageSwitch, actions, onBack }: {
 }
 
 type Intent = { kind: 'library' } | { kind: 'volume' } | { kind: 'switch' | 'reload' | 'chapter'; id: string }
-type Dialog = { kind: 'navigation'; intent: Intent } | { kind: 'renameChapter' } | { kind: 'renameVolume'; volume: VolumeMetadata }
+type Dialog = { kind: 'navigation'; intent: Intent } | { kind: 'renameChapter' } |
+  { kind: 'renameVolume'; volume: VolumeMetadata } | { kind: 'export'; sessionId: string }
 type WorkIssue = 'loadError' | 'unsupported' | 'volumeError' | 'chapterError' | 'firstChapterError'
 type Activity = 'saving' | 'working' | 'copying' | undefined
 type OpenDocument = { chapter: ChapterDetail; key: number; mode: ChapterLease['mode'] | 'read-only' }
@@ -65,7 +67,9 @@ type AuthProps = {
   signInAction: ReactNode
   recheckSession: () => void
 }
-type RoomProps = AuthProps & { story: StoryDetail; library: LibraryCopy; text: EditorCopy; languageSwitch: ReactNode }
+type RoomProps = AuthProps & {
+  story: StoryDetail; library: LibraryCopy; text: EditorCopy; language: Language; languageSwitch: ReactNode
+}
 
 function ChapterEditor({ sync, content, text, locked, onMeasure }: {
   sync: ChapterSync | null
@@ -114,7 +118,7 @@ function ChapterEditor({ sync, content, text, locked, onMeasure }: {
   return editor && <ProseSurface editor={editor} text={text} locked={locked} readOnly={!sync} />
 }
 
-function WritingRoom({ story, userId, access, sessionId, library, text, languageSwitch, onUnauthorized,
+function WritingRoom({ story, userId, access, sessionId, library, text, language, languageSwitch, onUnauthorized,
   onOpened, signInAction, recheckSession }: RoomProps) {
   const [volumes, setVolumes] = useState(story.volumes)
   const [open, setOpen] = useState<OpenDocument>()
@@ -143,6 +147,11 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const saveIssue = syncState?.issue
   const canEdit = !!sync.current && open?.mode !== 'read-only' && saveIssue !== 'session'
   const isConflict = saveIssue === 'conflict' || saveIssue === 'missing'
+  const tooLarge = saveIssue === 'sizeError' || bytes > CHAPTER_MAX_BYTES
+  const exportText = exportCopy[language]
+  const appending = dialog?.kind === 'navigation' && dialog.intent.kind === 'chapter'
+  const offlineAppend = appending && syncState?.offline
+  const oversizedAppend = appending && tooLarge
 
   function changeActivity(value: Activity) {
     busyRef.current = value !== undefined
@@ -543,6 +552,27 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     else void navigate(intent)
   }
 
+  function exportSessionIsCurrent() {
+    return auth.current.access === 'active' && auth.current.sessionId === sessionId && lifetime.current?.signal.aborted === false
+  }
+
+  function downloadVisibleChapter() {
+    if (!open || !exportSessionIsCurrent()) return
+    if (open.mode === 'read-only') {
+      downloadDraft(open.chapter)
+    } else {
+      const editor = sync.current
+      if (editor?.chapterId === open.chapter.id) downloadDraft({ title: editor.title, content: editor.readContent() })
+    }
+  }
+
+  async function prepareStoryExport(signal: AbortSignal) {
+    if (!exportSessionIsCurrent() || busyRef.current) return false
+    const editor = sync.current
+    if (editor?.state.dirty && !await editor.flush()) return false
+    return !signal.aborted && exportSessionIsCurrent() && editor === sync.current
+  }
+
   function backToLibrary(event: MouseEvent<HTMLAnchorElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     event.preventDefault()
@@ -601,8 +631,10 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
         actions={(
           <>
             <span role="status" className={`writing-status ${detailClass}`}>{status}</span>
+            <button type="button" className={quietText} aria-haspopup="dialog" disabled={busy || access !== 'active'}
+              onClick={() => setDialog({ kind: 'export', sessionId })}>{exportText.action}</button>
             {open?.mode !== 'read-only' && <button type="button" className={buttonClass} aria-keyshortcuts="Control+S Meta+S"
-              disabled={!dirty || busy || !!(saveIssue && saveIssue !== 'saveError') || syncState?.offline}
+              disabled={!dirty || busy || tooLarge || !!(saveIssue && saveIssue !== 'saveError') || syncState?.offline}
               onClick={() => void sync.current?.flush()}>{text.save}</button>}
           </>
         )} />
@@ -672,7 +704,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
           {copyNotice && <p role={copyNotice === 'copyFailed' || copyNotice === 'copyMissing' ? 'alert' : 'status'} className="writing-notice writing-size">
             {text[copyNotice]}
           </p>}
-          {saveIssue && (
+          {saveIssue && saveIssue !== 'sizeError' && (
             <div className="writing-notice">
               <p role="alert">{text[saveIssue]}</p>
               {isConflict && syncState?.offline && <p className="mt-2 text-secondary-ink">{text.copyOffline}</p>}
@@ -701,10 +733,17 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
               )}
             </div>
           )}
-          {bytes >= CHAPTER_WARN_BYTES && saveIssue !== 'sizeError' && (
-            <p role="status" className="writing-notice writing-size">
-              {bytes > CHAPTER_MAX_BYTES ? text.sizeError : text.sizeWarning}
-            </p>
+          {(bytes >= CHAPTER_WARN_BYTES || tooLarge) && active && open.mode !== 'read-only' && (
+            <div className={`writing-notice${tooLarge ? '' : ' writing-size'}`}>
+              <p role={tooLarge ? 'alert' : 'status'}>{tooLarge ? text.sizeError : text.sizeWarning}</p>
+              {syncState?.offline && <p className="mt-2 text-secondary-ink">{text.continueOffline}</p>}
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-ink">
+                <button type="button" className={quietText} disabled={busy || !canEdit || (syncState?.offline && !dirty)}
+                  onClick={() => requestNavigation({ kind: 'chapter', id: active.volumeId })}>{text.continueChapter}</button>
+                {tooLarge && <button type="button" className={`${quietText} underline underline-offset-4`}
+                  onClick={downloadVisibleChapter}>{exportText.chapter}</button>}
+              </div>
+            </div>
           )}
           {open ? (
             <article className="writing-paper" aria-labelledby="chapter-heading" aria-busy={activity === 'working' || activity === 'copying'}>
@@ -733,34 +772,49 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       {dialog?.kind === 'navigation' && (
         <EditorDialog locked={busy} onClose={() => setDialog(undefined)}
           title={dialog.intent.kind === 'reload' ? text.reloadPrompt : dirty ? text.leaveHeading : text.saved}
-          body={dialog.intent.kind === 'reload' ? text.reloadBody : dirty ? text.leaveBody : undefined}>
+          body={dialog.intent.kind === 'reload' ? text.reloadBody : offlineAppend ? text.continueOffline
+            : dirty ? oversizedAppend ? text.continueDraft : text.leaveBody : undefined}>
           {syncState?.storageFailed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.storageFailed}</p>}
-          {saveIssue && dialog.intent.kind !== 'reload' && <p className={`mt-3 ${detailClass}`}>{text[saveIssue]}</p>}
+          {saveIssue && dialog.intent.kind !== 'reload' && !offlineAppend && (
+            <p className={`mt-3 ${detailClass}`}>{text[saveIssue]}</p>
+          )}
+          {appending && dirty && active && (
+            <button type="button" className={`${quietText} mt-3 underline underline-offset-4`}
+              onClick={downloadVisibleChapter}>{exportText.chapter}</button>
+          )}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <button type="button" className={quietText} disabled={busy} onClick={() => setDialog(undefined)}>
               {library.cancel}
             </button>
-            {(dirty || dialog.intent.kind === 'reload') && (
+            {!offlineAppend && (dirty || dialog.intent.kind === 'reload') && (
               <button type="button" disabled={busy} className={dialog.intent.kind === 'reload' ? buttonClass : quietText}
                 onClick={() => void navigate(dialog.intent, 'discard')}>
                 {dialog.intent.kind === 'reload' ? text.reload : text.discard}
               </button>
             )}
-            {dialog.intent.kind !== 'reload' && (
+            {dialog.intent.kind !== 'reload' && !offlineAppend && (
               <>
-                {syncState?.backedUp && <button type="button" className={quietText} disabled={busy}
+                {syncState?.backedUp && <button type="button" className={oversizedAppend ? buttonClass : quietText} disabled={busy}
                   onClick={() => void navigate(dialog.intent, 'keep')}>{text.keepDraft}</button>}
-                <button type="button" className={buttonClass}
-                  disabled={busy || (dirty && (syncState?.offline || !!(saveIssue && saveIssue !== 'saveError')))}
+                {!oversizedAppend && <button type="button" className={buttonClass}
+                  disabled={busy || (dirty && (tooLarge || syncState?.offline || !!(saveIssue && saveIssue !== 'saveError')))}
                   onClick={() => void navigate(dialog.intent)}>
                   {busy ? (activity === 'saving' ? text.saving : text.working)
                     : !dirty ? text.continue
                       : dialog.intent.kind === 'library' ? text.saveLeave
                         : dialog.intent.kind === 'switch' ? text.saveSwitch : text.saveContinue}
-                </button>
+                </button>}
               </>
             )}
           </div>
+        </EditorDialog>
+      )}
+      {dialog?.kind === 'export' && dialog.sessionId === sessionId && access === 'active' && (
+        <EditorDialog title={exportText.heading} body={exportText.savedNote} locked={false} onClose={() => setDialog(undefined)}>
+          <ExportActions storyId={story.id} text={exportText} cancelText={library.cancel}
+            onClose={() => setDialog(undefined)} prepare={prepareStoryExport} isCurrent={exportSessionIsCurrent}
+            read={(path, signal) => request(path, { signal })}
+            downloadChapter={open ? downloadVisibleChapter : undefined} savedChapter={open?.mode === 'read-only'} />
         </EditorDialog>
       )}
       {dialog?.kind === 'renameVolume' && (
@@ -790,7 +844,7 @@ export default function WritingWorkspace({ id, language, languageSwitch, ...auth
   const { resource, reload } = useStoryResource<{ story: StoryDetail }>(storiesApi(id), auth.onUnauthorized, auth.userId)
   const library = libraryCopy[language]
   if (resource.status === 'ready') {
-    return <WritingRoom {...auth} story={resource.data.story} library={library} text={editorCopy[language]}
+    return <WritingRoom {...auth} story={resource.data.story} library={library} text={editorCopy[language]} language={language}
       languageSwitch={languageSwitch} />
   }
   return (

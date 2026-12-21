@@ -64,6 +64,11 @@ export interface ChapterDetail extends Omit<ChapterMetadata, 'createdAt'> {
   content: ProseDocument
 }
 
+export type StoryExportPage = {
+  chapters: (ChapterDetail & { volumePosition: number })[]
+  nextCursor: string | null
+}
+
 export interface ChapterWrite {
   version: number
   schemaVersion?: number

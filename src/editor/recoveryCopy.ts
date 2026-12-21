@@ -4,6 +4,7 @@ import type { RecoveryDraft } from './recovery'
 
 export type CopyRequest = { id: string; title: string; schemaVersion: number; content: ProseDocument }
 export type SubmitCopy = (body: CopyRequest) => Promise<ChapterMetadata>
+export const TEXT_MIME = 'text/plain;charset=utf-8'
 
 export function copyTitle(title: string, suffix: string) {
   const label = ` (${suffix})`
@@ -19,4 +20,23 @@ export function copyRequest(draft: RecoveryDraft, attempt: { id: string; title: 
 export function plainText(title: string, content: ProseDocument) {
   const parts = content.content.map((block) => block.content?.map((node) => node.type === 'hardBreak' ? '\n' : node.text).join('') ?? '')
   return `${title}\n\n${parts.join('\n\n')}\n`
+}
+
+export function chapterTextBlob(title: string, content: ProseDocument) {
+  return new Blob([plainText(title, content)], { type: TEXT_MIME })
+}
+
+export function textFileName(title: string) {
+  const safe = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '-').trim()
+  let prefix = ''
+  let bytes = 0
+  for (const character of Array.from(safe).slice(0, 100)) {
+    bytes += measureBytes(character)
+    if (bytes > 240) break
+    prefix += character
+  }
+  const name = prefix.replace(/[. ]+$/, '') || 'Inku'
+  // Windows treats these names (including names with extensions) as devices.
+  const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name)
+  return `${reserved ? '_' : ''}${name}.txt`
 }
