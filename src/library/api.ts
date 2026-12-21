@@ -22,12 +22,13 @@ export class StoryApiError extends Error {
 export async function requestStoryApi<T>(
   path: string,
   onUnauthorized: () => void,
-  options: { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: object; signal?: AbortSignal; userId?: string } = {},
+  options: { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: object; signal?: AbortSignal; userId?: string; cache?: 'no-store' } = {},
 ): Promise<T> {
   const { method, body, signal } = options
   const response = await fetch(path, {
     method,
     signal,
+    cache: options.cache,
     headers: {
       ...(body !== undefined && { 'Content-Type': 'application/json' }),
       ...(options.userId && { 'X-Inku-User': options.userId }),

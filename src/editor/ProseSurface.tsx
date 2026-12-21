@@ -1,6 +1,7 @@
 import { EditorContent, useEditorState, type Editor } from '@tiptap/react'
 import { quietClass } from '../ui'
 import type { EditorCopy } from './copy'
+import { useContinuation, type ContinuationConfig } from './ContinuationReview'
 import { headingLevels } from './prose'
 
 export function RenameIcon() {
@@ -12,9 +13,11 @@ export function RenameIcon() {
   )
 }
 
-export function ProseSurface({ editor, text, locked, readOnly }: {
+export function ProseSurface({ editor, text, locked, readOnly, continuation }: {
+  continuation?: ContinuationConfig
   editor: Editor; text: EditorCopy; locked: boolean; readOnly: boolean
 }) {
+  const { toggle, review } = useContinuation(editor, continuation, locked || readOnly)
   const flags = useEditorState({
     editor,
     selector: ({ editor: instance }) => ({
@@ -52,7 +55,9 @@ export function ProseSurface({ editor, text, locked, readOnly }: {
             H{level}
           </button>
         ))}
+        {toggle}
       </div>}
+      {review}
       <div className="writing-body">
         {flags.empty && <p aria-hidden={!readOnly || undefined} className="writing-placeholder">
           {readOnly ? text.readOnlyEmpty : text.startWriting}

@@ -21,8 +21,10 @@ import { discardDraft, fallbackDraftStore, readDraft, removeDraft, writeDraft, t
 import { acquireChapterLease, watchSessionEditors, type ChapterLease } from './locks'
 import { downloadDraft } from './downloadDraft'
 import { ExportActions, exportCopy } from './ExportActions'
+import type { ContinuationConfig } from './ContinuationReview'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
 
+const continueApi = '/api/ai/continue'
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
 const volumeApi = (id: string) => `/api/volumes/${encodeURIComponent(id)}`
 const quietText = `${quietClass} px-2 text-sm`
@@ -71,7 +73,8 @@ type RoomProps = AuthProps & {
   story: StoryDetail; library: LibraryCopy; text: EditorCopy; language: Language; languageSwitch: ReactNode
 }
 
-function ChapterEditor({ sync, content, text, locked, onMeasure }: {
+function ChapterEditor({ sync, content, text, locked, continuation, onMeasure }: {
+  continuation?: ContinuationConfig
   sync: ChapterSync | null
   content: ProseDocument
   text: EditorCopy
@@ -115,7 +118,7 @@ function ChapterEditor({ sync, content, text, locked, onMeasure }: {
     }
   }, [editor, onMeasure])
 
-  return editor && <ProseSurface editor={editor} text={text} locked={locked} readOnly={!sync} />
+  return editor && <ProseSurface continuation={continuation} editor={editor} text={text} locked={locked} readOnly={!sync} />
 }
 
 function WritingRoom({ story, userId, access, sessionId, library, text, language, languageSwitch, onUnauthorized,
@@ -171,7 +174,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     const mount = lifetime.current
     const session = auth.current
     if (!mount || mount.signal.aborted || session.access !== 'active') throw new StoryApiError(401)
-    const signal = AbortSignal.any([mount.signal, AbortSignal.timeout(15_000), ...(options.signal ? [options.signal] : [])])
+    const timeout = path === continueApi && options.method === 'POST' ? 30_000 : 15_000
+    const signal = AbortSignal.any([mount.signal, AbortSignal.timeout(timeout), ...(options.signal ? [options.signal] : [])])
     try {
       return await requestStoryApi<T>(path, () => {
         // The callback runs before the 401 body is read. Pause before revalidating the session.
@@ -552,12 +556,12 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     else void navigate(intent)
   }
 
-  function exportSessionIsCurrent() {
+  function sessionIsCurrent() {
     return auth.current.access === 'active' && auth.current.sessionId === sessionId && lifetime.current?.signal.aborted === false
   }
 
   function downloadVisibleChapter() {
-    if (!open || !exportSessionIsCurrent()) return
+    if (!open || !sessionIsCurrent()) return
     if (open.mode === 'read-only') {
       downloadDraft(open.chapter)
     } else {
@@ -567,10 +571,10 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   }
 
   async function prepareStoryExport(signal: AbortSignal) {
-    if (!exportSessionIsCurrent() || busyRef.current) return false
+    if (!sessionIsCurrent() || busyRef.current) return false
     const editor = sync.current
     if (editor?.state.dirty && !await editor.flush()) return false
-    return !signal.aborted && exportSessionIsCurrent() && editor === sync.current
+    return !signal.aborted && sessionIsCurrent() && editor === sync.current
   }
 
   function backToLibrary(event: MouseEvent<HTMLAnchorElement>) {
@@ -595,6 +599,15 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       changeActivity(undefined)
     }
   }
+
+  const engine = sync.current
+  const continuation: ContinuationConfig | undefined = engine && active && canEdit && access === 'active' ? {
+    sync: engine, userId, sessionId, storyId: story.id, volumeId: active.volumeId, language,
+    post: (body, signal) => request(continueApi, { method: 'POST', body, signal }),
+    read: (id, signal) => request(chapterApi(id), { signal, cache: 'no-store' }),
+    isCurrent: () => sessionIsCurrent() && !busyRef.current && sync.current === engine && engine.chapterId === active.id,
+    volumeTitle: (id) => volumes.find(volume => volume.id === id)?.title,
+  } : undefined
 
   if (access === 'locked') return (
     <>
@@ -755,7 +768,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
                   aria-label={text.renameChapter} title={text.renameChapter}
                   onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>}
               </div>
-              <ChapterEditor key={open.key} sync={sync.current} content={open.chapter.content} text={text}
+              <ChapterEditor continuation={continuation} key={open.key} sync={sync.current} content={open.chapter.content} text={text}
                 locked={busy || !canEdit} onMeasure={setBytes} />
             </article>
           ) : busy ? (
@@ -812,7 +825,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       {dialog?.kind === 'export' && dialog.sessionId === sessionId && access === 'active' && (
         <EditorDialog title={exportText.heading} body={exportText.savedNote} locked={false} onClose={() => setDialog(undefined)}>
           <ExportActions storyId={story.id} text={exportText} cancelText={library.cancel}
-            onClose={() => setDialog(undefined)} prepare={prepareStoryExport} isCurrent={exportSessionIsCurrent}
+            onClose={() => setDialog(undefined)} prepare={prepareStoryExport} isCurrent={sessionIsCurrent}
             read={(path, signal) => request(path, { signal })}
             downloadChapter={open ? downloadVisibleChapter : undefined} savedChapter={open?.mode === 'read-only'} />
         </EditorDialog>

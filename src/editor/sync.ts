@@ -98,6 +98,7 @@ export class ChapterSync {
   private held = false
   private suspended = false
   private published?: SyncState
+  private continuationListeners = new Set<() => void>()
 
   constructor(private key: DraftKey, private remote: ChapterDetail, private port: Port, options: {
     recovered?: RecoveryDraft
@@ -144,6 +145,19 @@ export class ChapterSync {
 
   get title() { return this.latest.title }
   get chapterId() { return this.key.chapterId }
+  get continuationSnapshot() {
+    return {
+      editSeq: this.latest.editSeq,
+      acknowledgedEditSeq: this.acked,
+      version: this.baseVersion,
+      available: this.authorized && !this.disposed && !this.held && !this.suspended,
+    } as const
+  }
+
+  watchContinuation(listener: () => void) {
+    this.continuationListeners.add(listener)
+    return () => { this.continuationListeners.delete(listener) }
+  }
   readContent() { return this.latest.read() }
   draft() { return this.state.dirty ? this.snapshot() : undefined }
 
@@ -191,6 +205,7 @@ export class ChapterSync {
   /** Don't start another PUT while an explicit keep/discard decision is being applied. */
   hold(held: boolean) {
     this.held = held
+    this.notifyContinuation()
     this.scheduleCloud()
   }
 
@@ -263,6 +278,7 @@ export class ChapterSync {
 
   dispose() {
     this.disposed = true
+    this.notifyContinuation()
     clearTimeout(this.cloudTimer)
     // Edits capture an immutable ProseMirror node, so this remains safe after the view is destroyed.
     return this.flushLocal().then(async (protectedDraft) => {
@@ -330,11 +346,16 @@ export class ChapterSync {
 
   private publish() {
     if (this.disposed) return
+    this.notifyContinuation()
     const next = this.state
     if (!this.published || (Object.keys(next) as (keyof SyncState)[]).some((key) => next[key] !== this.published![key])) {
       this.published = next
       this.port.onChange(next)
     }
+  }
+
+  private notifyContinuation() {
+    this.continuationListeners.forEach((listener) => listener())
   }
 
   private queueLocal<T>(action: () => Promise<T>) {

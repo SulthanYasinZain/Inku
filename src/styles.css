@@ -165,6 +165,37 @@
   }
   .writing-format-rule { width: 1px; height: 1.25rem; margin-inline: 0.25rem; background: var(--color-hairline); }
 
+  .writing-continuation-toggle { margin-inline-start: auto; }
+  .writing-continuation-toggle[aria-expanded="true"] { color: var(--color-ink); background: var(--color-raised); }
+  .writing-continuation {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 0.5rem;
+    padding: 1rem max(var(--paper-gutter), calc((100% - 38rem) / 2));
+    border-bottom: 1px solid var(--color-hairline);
+    background: var(--color-canvas);
+    overflow-wrap: anywhere;
+  }
+  .writing-continuation label, .writing-continuation-passage { width: 100%; }
+  .writing-continuation-passage mark { background: var(--color-ink); color: var(--color-canvas); }
+  .writing-continuation-quote, .writing-continuation-prose, .writing-continuation-input {
+    font: 1.0625rem/1.55 var(--font-serif);
+    white-space: pre-wrap;
+    color: var(--color-ink);
+  }
+  .writing-continuation-quote { font-style: italic; }
+  .writing-continuation-input {
+    width: 100%;
+    resize: vertical;
+    padding: 0.625rem;
+    background: var(--color-surface);
+    border: 1px solid var(--color-muted);
+    border-radius: 0.25rem;
+  }
+  .writing-continuation-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.25rem; }
+  .writing-continuation [aria-disabled="true"] { cursor: not-allowed; background: var(--color-raised); color: var(--color-secondary-ink); }
+
   .writing-body {
     --prose-top: 1.75rem;
     --prose-bottom: 2.5rem;
