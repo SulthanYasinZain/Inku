@@ -27,7 +27,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
   app.route('/', stories)
   app.route('/', chapters)
-  if (provider) app.route('/', continuationRoutes(provider))
+  app.route('/', continuationRoutes(provider))
 
   app.notFound((c) => apiError(c, 'NOT_FOUND'))
   app.onError((_error, c) => apiError(c, 'DEPENDENCY_UNAVAILABLE'))

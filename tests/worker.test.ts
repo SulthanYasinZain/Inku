@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
 import {
   STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved, type ContinueRequest,
@@ -9,6 +9,7 @@ import {
 } from '../shared/contracts'
 import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes, type ProseDocument } from '../shared/document'
 import type { ContinuationProvider } from '../worker/ai/continue'
+import type { ApiEnv } from '../worker/api'
 import { createAuth, type AuthEnv } from '../worker/auth'
 import app, { createApp } from '../worker/index'
 
@@ -21,8 +22,8 @@ let env: AuthEnv
 const legacyStoryId = '00000000-0000-4000-8000-000000000003'
 let legacyCookie: string
 
-async function writer(email = `${crypto.randomUUID()}@example.test`) {
-  const auth = await createAuth(env).$context
+async function writer(email = `${crypto.randomUUID()}@example.test`, bindings = env) {
+  const auth = await createAuth(bindings).$context
   const user = await auth.internalAdapter.createUser({ email, name: 'Test Writer', emailVerified: true }, googleFixture)
   const session = await auth.internalAdapter.createSession(user.id)
   const signedToken = `${session.token}.${await makeSignature(session.token, secret)}`
@@ -32,11 +33,12 @@ async function writer(email = `${crypto.randomUUID()}@example.test`) {
   }
 }
 
-function api(path: string, method = 'GET', cookie?: string, body?: unknown) {
+function api(path: string, method = 'GET', cookie?: string, body?: unknown, bindings = env) {
+  const origin = new URL(bindings.BETTER_AUTH_URL).origin
   const headers = new Headers({ origin })
   if (cookie) headers.set('cookie', cookie)
   if (body !== undefined) headers.set('content-type', 'application/json')
-  return app.request(`${origin}/api${path}`, { method, headers, body: JSON.stringify(body) }, env)
+  return app.request(`${origin}/api${path}`, { method, headers, body: JSON.stringify(body) }, bindings)
 }
 
 function stories(path = '', method = 'GET', cookie?: string, body?: unknown) {
@@ -561,9 +563,9 @@ describe('continuation', integration, () => {
     }
   }
 
-  async function fixture(content?: ProseDocument) {
-    const { user, cookie } = await writer()
-    const saved = await readStory(await api('/stories', 'POST', cookie, {}))
+  async function fixture(content?: ProseDocument, bindings = env) {
+    const { user, cookie } = await writer(undefined, bindings)
+    const saved = await readStory(await api('/stories', 'POST', cookie, {}, bindings))
     const [volume] = saved.volumes
     const [chapter] = volume.chapters
     const body: ContinueRequest = {
@@ -571,17 +573,18 @@ describe('continuation', integration, () => {
       cursor: { block: 0, offset: 0 }, language: 'id',
     }
     if (content) {
-      expect((await api(`/chapters/${chapter.id}`, 'PUT', cookie, { version: chapter.version, content })).status).toBe(200)
+      expect((await api(`/chapters/${chapter.id}`, 'PUT', cookie, { version: chapter.version, content }, bindings)).status).toBe(200)
       body.chapterVersion++
     }
     return { body, cookie, user }
   }
 
-  function post(target: App, body: unknown, cookie?: string, extra?: HeadersInit) {
+  function post(target: App, body: unknown, cookie?: string, extra?: HeadersInit, bindings: ApiEnv['Bindings'] = env) {
+    const origin = new URL(bindings.BETTER_AUTH_URL).origin
     const headers = new Headers({ origin, 'content-type': 'application/json' })
     if (cookie) headers.set('cookie', cookie)
     new Headers(extra).forEach((value, key) => headers.set(key, value))
-    return target.request(url, { method: 'POST', headers, body: JSON.stringify(body) }, env)
+    return target.request(`${origin}/api/ai/continue`, { method: 'POST', headers, body: JSON.stringify(body) }, bindings)
   }
 
   function volume(storyId: string, position: number, id = crypto.randomUUID()) {
@@ -599,15 +602,17 @@ describe('continuation', integration, () => {
     }
   }
 
-  it('does not mount continuation without an in-process provider', async () => {
+  it('protects the default route and does not let headers or queries enable it', async () => {
     const f = await fixture()
-    await expectError(await post(app, f.body), 404, 'NOT_FOUND')
+    await expectError(await post(app, f.body), 401, 'UNAUTHENTICATED')
+    await expectError(await post(app, f.body, f.cookie, { Origin: 'null' }), 403, 'FORBIDDEN_ORIGIN')
+    await expectError(await post(app, f.body, f.cookie, { 'X-Inku-User': f.user.id }), 503, 'DEPENDENCY_UNAVAILABLE')
     await expectError(await app.request(`${url}?fixture=1`, {
       method: 'POST', headers: {
         origin, cookie: f.cookie, 'X-Inku-Fixture': 'true', 'AI-Enabled': 'true', 'content-type': 'application/json',
       },
       body: JSON.stringify(f.body),
-    }, env), 404, 'NOT_FOUND')
+    }, { ...env, AI_FIXTURE: 'true' }), 503, 'DEPENDENCY_UNAVAILABLE')
   })
 
   it('requires exact Origin and a persisted session, hides mismatched hierarchies, and checks the account precondition', async () => {
@@ -871,6 +876,277 @@ describe('continuation', integration, () => {
     expect(bytes).toBeLessThanOrEqual(19_200)
     expect(bytes).toBeGreaterThan(18_000)
     expect(await response.json()).toMatchObject({ partialContext: true })
+  })
+
+  describe('default path with opt-in, fake bindings and real D1', () => {
+    const testOrigin = 'https://writing.example.test'
+    const model = '@cf/google/gemma-4-26b-a4b-it'
+    const paragraph = 'Token feri 🪶 tersimpan di sepatu.'
+    const day = () => new Date(Date.now()).toISOString().slice(0, 10)
+    const tomorrow = () => new Date(Date.parse(`${day()}T00:00:00Z`) + 86_400_000).toISOString()
+
+    function completion(output: unknown) {
+      return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }] }
+    }
+
+    function config() {
+      const run = vi.fn().mockResolvedValue(completion(suggestion))
+      const limit = vi.fn<(input: RateLimitOptions) => Promise<RateLimitOutcome>>().mockResolvedValue({ success: true })
+      const bindings: ApiEnv['Bindings'] = {
+        ...env, BETTER_AUTH_URL: testOrigin, AI_ENABLED: 'true',
+        AI: { run } as unknown as Env['AI'], AI_RATE: { limit },
+      }
+      return { bindings, limit, run }
+    }
+
+    async function anchored(bindings: AuthEnv, text = paragraph) {
+      const f = await fixture(prose(`${text} Jangan kirim teks setelah kursor.`, 'Blok selanjutnya.'), bindings)
+      f.body.cursor.offset = text.length
+      return f
+    }
+
+    function request(bindings: ApiEnv['Bindings'], f: Awaited<ReturnType<typeof fixture>>, body: unknown = f.body) {
+      return post(app, body, f.cookie, { 'X-Inku-User': f.user.id }, bindings)
+    }
+
+    function seed(key: string, count: number, date = day()) {
+      return env.DB.prepare('INSERT INTO ai_usage_daily VALUES (?, ?, ?)').bind(date, key, count).run()
+    }
+
+    async function usage(date = day()) {
+      const { results } = await env.DB.prepare('SELECT * FROM ai_usage_daily WHERE day_utc = ?').bind(date)
+        .all<{ subject_key: string; request_count: number }>()
+      return Object.fromEntries(results.map(({ subject_key, request_count }) => [subject_key, request_count]))
+    }
+
+    beforeEach(async () => {
+      await env.DB.prepare('DELETE FROM ai_usage_daily').run()
+    })
+
+    it('fails closed for disabled/missing config, unavailable bindings, and local origins', async () => {
+      const { bindings, run, limit } = config()
+      const f = await anchored(bindings)
+      for (const overrides of [
+        { AI_ENABLED: undefined }, { AI_ENABLED: 'false' }, { AI_ENABLED: 'TRUE' },
+        { AI: undefined }, { AI_RATE: undefined },
+      ]) {
+        await expectError(await request({ ...bindings, ...overrides }, f), 503, 'DEPENDENCY_UNAVAILABLE')
+      }
+      const localAuth = { ...bindings, BETTER_AUTH_URL: origin }
+      const local = await anchored(localAuth)
+      await expectError(await request(localAuth, local), 503, 'DEPENDENCY_UNAVAILABLE')
+      const secureLoopback = { ...bindings, BETTER_AUTH_URL: 'https://localhost:5173' }
+      const loopback = await anchored(secureLoopback)
+      await expectError(await request(secureLoopback, loopback), 503, 'DEPENDENCY_UNAVAILABLE')
+      expect(limit).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+      expect(await usage()).toEqual({})
+
+      limit.mockRejectedValueOnce(new Error('Unsanitized limiter error'))
+      await expectError(await request(bindings, f), 503, 'DEPENDENCY_UNAVAILABLE')
+      expect(limit.mock.calls).toEqual([[{ key: f.user.id }]])
+      expect(run).not.toHaveBeenCalled()
+      expect(await usage()).toEqual({})
+    })
+
+    it('checks Origin and session before the limiter, then validates ownership, cursor and context before daily quota', async () => {
+      const { bindings, run, limit } = config()
+      const f = await anchored(bindings)
+      const other = await fixture(undefined, bindings)
+      await expectError(await post(app, f.body, f.cookie, { Origin: origin }, bindings), 403, 'FORBIDDEN_ORIGIN')
+      await expectError(await post(app, f.body, undefined, undefined, bindings), 401, 'UNAUTHENTICATED')
+      await expectError(await post(app, f.body, other.cookie, { 'X-Inku-User': f.user.id }, bindings), 401, 'UNAUTHENTICATED')
+      expect(limit).not.toHaveBeenCalled()
+
+      await expectError(await request(bindings, other, f.body), 404, 'NOT_FOUND')
+      await expectError(await request(bindings, f, { ...f.body, volumeId: other.body.volumeId }), 404, 'NOT_FOUND')
+      await expectError(await request(bindings, f, { ...f.body, chapterVersion: 1 }), 409, 'VERSION_CONFLICT', {
+        currentVersion: 2,
+      })
+      await expectError(await request(bindings, f, { ...f.body, text: 'raw client manuscript' }), 400, 'VALIDATION')
+      await expectError(await request(bindings, f, { ...f.body, cursor: { block: 40, offset: 0 } }), 400, 'VALIDATION')
+      const noContext = await request(bindings, other)
+      expect(noContext.status).toBe(200)
+      expect(noContext.headers.get('Cache-Control')).toBe(noStore)
+      expect(await noContext.json()).toEqual({
+        version: 1, partialContext: false, prose: null, observation: null, citation: null,
+      })
+      expect(limit.mock.calls).toEqual([other, f, f, f, f, other].map(({ user }) => [{ key: user.id }]))
+      expect(run).not.toHaveBeenCalled()
+      expect(await usage()).toEqual({})
+    })
+
+    it('reserves before Gemma and sends only bounded aliases and prose for Indonesian and English', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      const second = await anchored(bindings, 'She checked for the old key.')
+      const english = { observation: 'The key may still open the gate.', prose: 'She turned it in the lock.', passageId: 'p1' }
+      for (const [i, target, language, text, output] of [
+        [1, f, 'id', paragraph, suggestion],
+        [2, second, 'en', 'She checked for the old key.', english],
+      ] as const) {
+        run.mockImplementationOnce(async () => {
+          expect(await usage()).toMatchObject({ global: i, [`u:${target.user.id}`]: 1 })
+          return completion(output)
+        })
+        const result = await request(bindings, target, { ...target.body, language })
+        expect(result.status).toBe(200)
+        expect(result.headers.get('Cache-Control')).toBe(noStore)
+        expect(await result.json()).toEqual({
+          version: 2, partialContext: false, prose: output.prose, observation: output.observation,
+          citation: { chapterId: target.body.chapterId, chapterVersion: 2, block: 0, start: 0, end: text.length, quote: text },
+        })
+        const [name, input] = run.mock.calls[i - 1]
+        expect(name).toBe(model)
+        expect(input).toMatchObject({
+          stream: false, max_completion_tokens: 512, response_format: { type: 'json_schema' },
+        })
+        expect(input.messages.map(({ role }: { role: string }) => role)).toEqual(['system', 'user'])
+        expect(JSON.parse(input.messages[1].content)).toEqual({ language, excerpts: [{ id: 'p1', text }] })
+        expect(JSON.stringify(input)).not.toContain(target.body.chapterId)
+        expect(JSON.stringify(input)).not.toContain(target.user.id)
+      }
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('charges once with no retry for malformed responses and provider failures; only 3036 maps to provider exhaustion', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      run.mockResolvedValueOnce({ choices: [{ finish_reason: 'stop', message: { content: 'private fragment{' } }] })
+        .mockResolvedValueOnce(completion({ ...suggestion, quote: 'generated quote' }))
+        .mockRejectedValueOnce(new Error('3036: private provider body'))
+        .mockRejectedValueOnce(new Error('3040: private provider body'))
+      for (const [i, status, code] of [
+        [1, 502, 'BAD_INFERENCE'], [2, 502, 'BAD_INFERENCE'], [3, 429, 'AI_PROVIDER_EXHAUSTED'],
+        [4, 503, 'DEPENDENCY_UNAVAILABLE'],
+      ] as const) {
+        const result = await request(bindings, f)
+        expect(result.headers.get('Retry-After')).toBeNull() // Provider window is not known to the Worker.
+        await expectError(result, status, code)
+        expect(run).toHaveBeenCalledTimes(i)
+        expect(await usage()).toEqual({ global: i, [`u:${f.user.id}`]: i })
+      }
+    })
+
+    it('still checks for a stale snapshot after reserved inference and withholds unknown aliases', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      run.mockResolvedValueOnce(completion({ ...suggestion, passageId: 'p999' }))
+      const result = await request(bindings, f)
+      expect(result.status).toBe(200)
+      expect(await result.json()).toEqual({
+        version: 2, partialContext: false, prose: suggestion.prose, observation: null, citation: null,
+      })
+      run.mockImplementationOnce(async () => {
+        await env.DB.prepare('UPDATE chapters SET version = 3 WHERE id = ?').bind(f.body.chapterId).run()
+        return completion(suggestion)
+      })
+      await expectError(await request(bindings, f), 409, 'VERSION_CONFLICT', { currentVersion: 3 })
+      expect(run).toHaveBeenCalledTimes(2)
+      expect(await usage()).toEqual({ global: 2, [`u:${f.user.id}`]: 2 })
+    })
+
+    it('uses the session user as burst key and rejects before snapshot or daily quota when blocked', async () => {
+      const { bindings, run, limit } = config()
+      const f = await anchored(bindings)
+      const perAccount = new Map<string, number>()
+      limit.mockImplementation(async ({ key }) => {
+        const count = (perAccount.get(key) ?? 0) + 1
+        perAccount.set(key, count)
+        return { success: count <= 3 }
+      })
+      await expectError(await request(bindings, f, { fixture: true }), 400, 'VALIDATION')
+      for (let n = 0; n < 2; n++) expect((await request(bindings, f)).status).toBe(200)
+      const denied = await request(bindings, f, { bad: true })
+      expect(denied.headers.get('Retry-After')).toBe('60')
+      await expectError(denied, 429, 'AI_RATE_LIMIT')
+      expect(limit.mock.calls).toEqual(Array.from({ length: 4 }, () => [{ key: f.user.id }]))
+      expect(run).toHaveBeenCalledTimes(2)
+      expect(await usage()).toEqual({ global: 2, [`u:${f.user.id}`]: 2 })
+    })
+
+    it('leaves both counters unchanged if either daily quota is full, even when the other key is absent', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      const account = `u:${f.user.id}`
+      await seed(account, 10)
+      const accountDenied = await request(bindings, f)
+      expect(Number(accountDenied.headers.get('Retry-After'))).toBeGreaterThan(0)
+      expect(Number(accountDenied.headers.get('Retry-After'))).toBeLessThanOrEqual(86_400)
+      await expectError(accountDenied, 429, 'AI_ACCOUNT_DAILY', { resetAt: tomorrow() })
+      expect(await usage()).toEqual({ [account]: 10 })
+
+      await seed('global', 100)
+      await expectError(await request(bindings, f), 429, 'AI_ACCOUNT_DAILY', { resetAt: tomorrow() })
+      await env.DB.prepare('DELETE FROM ai_usage_daily WHERE subject_key = ?').bind(account).run()
+      await expectError(await request(bindings, f), 429, 'AI_GLOBAL_DAILY', { resetAt: tomorrow() })
+      expect(await usage()).toEqual({ global: 100 })
+      expect(run).not.toHaveBeenCalled()
+    })
+
+    it('permits exactly one simultaneous reservation at the account boundary', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      const account = `u:${f.user.id}`
+      await seed(account, 9)
+      const responses = await Promise.all([request(bindings, f), request(bindings, f)])
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 429])
+      await expectError(responses.find((r) => r.status === 429)!, 429, 'AI_ACCOUNT_DAILY', { resetAt: tomorrow() })
+      expect(await usage()).toEqual({ global: 1, [account]: 10 })
+      expect(run).toHaveBeenCalledOnce()
+    })
+
+    it('permits exactly one simultaneous reservation across accounts at the global boundary', async () => {
+      const { bindings, run } = config()
+      const writers = [await anchored(bindings), await anchored(bindings)]
+      await seed('global', 99)
+      const responses = await Promise.all(writers.map((f) => request(bindings, f)))
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 429])
+      const winner = writers[responses.findIndex((r) => r.status === 200)]
+      await expectError(responses.find((r) => r.status === 429)!, 429, 'AI_GLOBAL_DAILY', { resetAt: tomorrow() })
+      expect(await usage()).toEqual({ global: 100, [`u:${winner.user.id}`]: 1 })
+      expect(run).toHaveBeenCalledOnce()
+    })
+
+    it('starts fresh counters at UTC midnight without mutating the previous day', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      const account = `u:${f.user.id}`
+      const previous = day()
+      const next = tomorrow()
+      await seed(account, 10, previous)
+      await seed('global', 100, previous)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(next) - 500)
+      try {
+        const denied = await request(bindings, f)
+        expect(denied.headers.get('Retry-After')).toBe('1')
+        await expectError(denied, 429, 'AI_ACCOUNT_DAILY', { resetAt: next })
+        clock.mockReturnValue(Date.parse(next))
+        expect((await request(bindings, f)).status).toBe(200)
+        expect(await usage()).toEqual({ global: 1, [account]: 1 })
+        expect(await usage(previous)).toEqual({ global: 100, [account]: 10 })
+      } finally {
+        clock.mockRestore()
+      }
+      expect(run).toHaveBeenCalledOnce()
+    })
+
+    it('fails closed and rolls back the other row when the daily write throws a D1 fault', async () => {
+      const { bindings, run } = config()
+      const f = await anchored(bindings)
+      const account = `u:${f.user.id}`
+      await seed(account, 3)
+      // The second input row errors, after the account would have been incremented.
+      await env.DB.prepare(`CREATE TRIGGER reject_global BEFORE INSERT ON ai_usage_daily
+        WHEN NEW.subject_key = 'global' BEGIN SELECT RAISE(ABORT, 'internal fixture fault'); END`).run()
+      try {
+        await expectError(await request(bindings, f), 503, 'DEPENDENCY_UNAVAILABLE')
+        expect(await usage()).toEqual({ [account]: 3 })
+        expect(run).not.toHaveBeenCalled()
+      } finally {
+        await env.DB.prepare('DROP TRIGGER reject_global').run()
+      }
+    })
   })
 })
 

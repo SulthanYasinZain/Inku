@@ -3,6 +3,8 @@ import type { ContinueRequest, ContinueResult } from '../../shared/contracts'
 import { DOCUMENT_SCHEMA_VERSION, measureBytes, validateDocument } from '../../shared/document'
 import { apiError, mutation, readJsonObject, uuid, type ApiEnv } from '../api'
 import { buildStoryContext, resolveCitation, type SourceChapter } from './context'
+import { GemmaFailure, runGemma } from './gemma'
+import { reserveDailyUsage } from './quota'
 import { readSnapshot, sameSnapshot, type SnapshotRow } from './snapshot'
 
 export type ContinuationProvider = (input: {
@@ -55,11 +57,29 @@ function readOutput(output: unknown) {
   return { observation, prose, passageId }
 }
 
-export function continuationRoutes(provider: ContinuationProvider) {
+export function continuationRoutes(fixtureProvider?: ContinuationProvider) {
   const routes = new Hono<ApiEnv>()
   routes.post('/api/ai/continue', ...mutation(), async (c) => {
-    const { DB } = c.env
+    const { DB, AI, AI_RATE, AI_ENABLED, BETTER_AUTH_URL } = c.env
     const { userId } = c.var
+    let provider = fixtureProvider
+    // Only in-process tests can supply a fixture. Request data can never
+    // enable inference or bypass either quota.
+    if (!provider) {
+      const site = new URL(BETTER_AUTH_URL)
+      if (AI_ENABLED !== 'true' || site.protocol !== 'https:' || site.origin !== new URL(c.req.url).origin
+        || !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*\.?$/i.test(site.hostname) || /(?:^|\.)localhost\.?$/i.test(site.hostname)
+        || typeof AI?.run !== 'function' || typeof AI_RATE?.limit !== 'function') {
+        return apiError(c, 'DEPENDENCY_UNAVAILABLE')
+      }
+      const { success } = await AI_RATE.limit({ key: userId })
+      if (success === false) {
+        c.header('Retry-After', '60')
+        return apiError(c, 'AI_RATE_LIMIT')
+      }
+      if (success !== true) return apiError(c, 'DEPENDENCY_UNAVAILABLE')
+      provider = (input) => runGemma(AI, input)
+    }
     const request = readAnchor(readJsonObject(c))
     if (!request) return apiError(c, 'VALIDATION')
 
@@ -96,11 +116,18 @@ export function continuationRoutes(provider: ContinuationProvider) {
       return apiError(c, 'DEPENDENCY_UNAVAILABLE')
     }
 
+    if (!fixtureProvider) {
+      const denied = await reserveDailyUsage(DB, userId)
+      if (denied) {
+        c.header('Retry-After', String(denied.retryAfter))
+        return apiError(c, denied.code, { resetAt: denied.resetAt })
+      }
+    }
     let output: unknown
     try {
       output = await provider({ language: request.language, excerpts })
-    } catch {
-      return apiError(c, 'DEPENDENCY_UNAVAILABLE')
+    } catch (error) {
+      return apiError(c, error instanceof GemmaFailure ? error.code : 'DEPENDENCY_UNAVAILABLE')
     }
     const result = readOutput(output)
     if (!result) return apiError(c, 'BAD_INFERENCE')

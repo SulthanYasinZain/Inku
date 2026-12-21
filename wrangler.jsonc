@@ -17,7 +17,9 @@
   ],
   "vars": {
     // Local development overrides this binding in .dev.vars.
-    "BETTER_AUTH_URL": "https://inku.mavetro.tech"
+    "BETTER_AUTH_URL": "https://inku.mavetro.tech",
+    // Inference is off until explicitly authorized and enabled server-side.
+    "AI_ENABLED": "false"
   },
   "ai": { "binding": "AI" },
   "ratelimits": [

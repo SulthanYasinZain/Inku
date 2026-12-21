@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { createAuth, type AuthEnv } from './auth'
 
 export type ApiEnv = {
-  Bindings: AuthEnv
+  Bindings: AuthEnv & Partial<Pick<Env, 'AI' | 'AI_RATE'>> & { AI_ENABLED?: string }
   Variables: { requestId: string; userId: string; mutationBody: Uint8Array }
 }
 
@@ -15,12 +15,17 @@ const statuses = {
   VERSION_CONFLICT: 409,
   TOO_LARGE: 413,
   CHAPTER_TOO_LARGE: 413,
+  AI_RATE_LIMIT: 429,
+  AI_ACCOUNT_DAILY: 429,
+  AI_GLOBAL_DAILY: 429,
+  AI_PROVIDER_EXHAUSTED: 429,
   BAD_INFERENCE: 502,
   DEPENDENCY_UNAVAILABLE: 503,
 } as const
 
-export function apiError(c: Context<ApiEnv>, code: keyof typeof statuses, currentVersion?: number) {
-  return c.json({ error: { code, requestId: c.var.requestId, currentVersion } }, statuses[code])
+export function apiError(c: Context<ApiEnv>, code: keyof typeof statuses, detail?: number | { resetAt: string }) {
+  const fields = typeof detail === 'number' ? { currentVersion: detail } : detail
+  return c.json({ error: { code, requestId: c.var.requestId, ...fields } }, statuses[code])
 }
 
 export const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
