@@ -16,7 +16,7 @@ worker/         Hono Worker (routes, db, ai, middleware, auth)
 shared/         Environment-independent types + pure functions
 migrations/     D1 SQL migrations
 scripts/        CLI-only configs (e.g. auth schema generation)
-tests/          Vitest (node env, pure logic)
+tests/          Vitest (Node unit tests and ephemeral local D1 integration)
 docs/           PRD, technical design
 ```
 
@@ -33,7 +33,7 @@ docs/           PRD, technical design
 
 wrangler.jsonc: name inku, main worker/index.ts, compatibility_date 2026-12-10, nodejs_compat, assets.not_found_handling "single-page-application", assets.run_worker_first ["/api","/api/*"]. The Vite plugin provides assets.directory; do not hardcode it.
 
-Local dev: one `npm run dev` (Vite + Worker runtime together, port 5173 strict). Local D1 only; AI fixtures in dev, remote AI only when deliberately evaluated.
+Local dev: one `npm run dev` (Vite + Worker runtime together, port 5173 strict). Local D1 only; Vite keeps `remoteBindings: false`. Continuation uses deterministic fixtures in tests only; the default Worker has no continuation route.
 
 ## Worker contracts
 
@@ -46,7 +46,7 @@ Routes:
 - POST /api/stories/:id/volumes; PATCH /api/volumes/:id
 - POST /api/volumes/:id/chapters; POST /api/volumes/:id/chapters/recover; GET, PUT /api/chapters/:id
 - GET /api/stories/:id/export (up to four saved chapters per page)
-- Planned: POST /api/ai/continue
+- POST /api/ai/continue (signed-in; mounted only with an injected fixture provider)
 
 Read the ordered outline (including counts and chapter versions) from GET /api/stories/:id; it never includes content. Volume and chapter creation are separate append operations. The workspace creates the first chapter after creating a volume; if the second request fails, it keeps the volume and offers Add chapter again.
 
@@ -88,15 +88,15 @@ Each whole-story attempt requests a fresh `GET /api/stories/:id` outline with th
 
 The standalone chapter download reads the currently visible title and prose without waiting for a save, reaching the network, or modifying recovery. It is available while offline and when a chapter is too large or not backed up. The editor warns at 400,000 serialized UTF-8 JSON bytes and offers **Continue in a new chapter** in the same volume. That action uses the existing guarded save/append/navigation flow. Above 500,000 bytes cloud sync is blocked, but none of the local text is truncated or automatically split. Keep the full draft on this device before continuing, or download a copy and return to shorten the original if device storage failed. Creating the new chapter requires a connection.
 
-## AI grounding
+## AI grounding (M10)
 
-Request: {storyId, volumeId, chapterId, chapterVersion, cursor:{block,offset}, language:"id"|"en"}. Client flushes and requires ackedSeq===editSeq; no manuscript sent by client.
-Worker validates session/ownership/version, loads active chapter + previous chapter + opening chapter (dedup, no future text), flattens blocks to text, splits into fragments <=~400 chars preserving UTF-16 offsets, passage IDs `chapterId:version:block:start:end` (aliases p1..pn sent to model), budget ~2.8K active pre-cursor + 1.6K prev chapter tail + 1.2K opening + 0.8K instructions (~6.4K tokens; estimate ~3 chars/token, measure on Indonesian fixtures).
-Inference: env.AI.run("@cf/google/gemma-4-26b-a4b-it", non-streaming, messages, response_format json_schema, max_completion_tokens 512). Output {observation, prose, passageId|null}; NO quote fields. Worker validates passage ID against sent context and constructs the citation quote from source offsets. No valid reference => withhold observation/citation, allow generic continuation. Recheck version before responding; client rejects stale results (chapterId/version/editSeq changed); accepted prose inserted as plain text in one undoable transaction.
+The default Worker does not mount `POST /api/ai/continue`. `createApp(provider)` enables the protected route only with an in-process fixture; requests cannot select or enable a provider. Tests use a deterministic fixture and ephemeral local D1. There is no model call or quota write.
 
-## Quotas
+The route applies exact-Origin, 16 KiB streamed JSON, persisted session and `X-Inku-User` semantics. Only `{storyId, volumeId, chapterId, chapterVersion, cursor:{block,offset}, language:"id"|"en"}` is accepted; no text or history from the client. The anchor is a chapter at a positive saved version and a zero-based block/UTF-16 offset in its flattened prose. Marks don't affect the offsets; a hard break becomes a newline. Invalid anchors return 400; an unmatched owner/hierarchy returns 404 and stale snapshots return 409.
 
-Order: session -> rate binding AI_RATE.limit({key:userId}) (3/min) -> validate -> atomic daily reservation via single multi-row INSERT..ON CONFLICT..DO UPDATE incrementing account key u:<userId> and global key in ai_usage_daily (CHECK caps 10/100) -> Workers AI. Constraint abort => read counters to distinguish AI_ACCOUNT_DAILY vs AI_GLOBAL_DAILY. Provider error 3036 => AI_PROVIDER_EXHAUSTED; never paid fallback. Count reserved attempts even on upstream failure; no automatic retry.
+A single owner-scoped D1 statement selects the active chapter, the immediately previous chapter in volume/chapter position order (skipping gaps and empty volumes), and the first chapter if distinct. It uses an earlier-key probe to detect omitted earlier chapters, does not fetch entire stories, and validates only the selected documents. Unsupported/corrupt selected documents are treated as unavailable (503). The context engine takes up to 8,400 UTF-16 units before the cursor, 4,800 from the previous chapter's tail, and 3,600 from the opening. It splits text into excerpts of at most 400 UTF-16 units without splitting surrogate pairs and caps the serialized UTF-8 excerpt array, including escaping and aliases, at 19,200 bytes. These are not model token counts. Later text in the active chapter and future chapters are out of scope; `partialContext` signals omitted earlier chapters or eligible text cut by the budget.
+
+Only `{language, excerpts:[{id,text}]}` with aliases `p1…pn` in story order reaches the fixture; no account/story/chapter IDs, titles, cookies, client text or history. No context returns `{version, partialContext, prose:null, observation:null, citation:null}` without a provider call. A result must match `{observation:string|null, prose:string, passageId:string|null}` (nonblank strings, UTF-8 limits 1,200 / 8,000 / 64 bytes respectively; malformed response 502, other provider failure 503). No provider-supplied quotes are accepted. An observation is returned only with an alias from the supplied excerpt array; the Worker reconstructs `{chapterId, chapterVersion, block, start, end, quote}` from the saved context. Otherwise observation and citation are null and only proposed prose is returned. A metadata-only query repeats the ownership and source selection checks after the provider returns. It discards the result if chapter versions, schemas, order, or selected sources changed. The app does not log manuscript, provider payloads, or raw errors; a valid alias verifies the quotation, not the model's interpretation.
 
 ## Scripts
 

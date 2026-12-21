@@ -1,15 +1,16 @@
 import { readFile } from 'node:fs/promises'
 import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getPlatformProxy, type PlatformProxy } from 'wrangler'
 import {
-  STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved,
+  STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved, type ContinueRequest,
   type StoryDetail, type StoryExportPage, type StoryList, type VolumeMetadata,
 } from '../shared/contracts'
-import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes } from '../shared/document'
+import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes, type ProseDocument } from '../shared/document'
+import type { ContinuationProvider } from '../worker/ai/continue'
 import { createAuth, type AuthEnv } from '../worker/auth'
-import app from '../worker/index'
+import app, { createApp } from '../worker/index'
 
 const origin = 'http://localhost:5173'
 const secret = 'test-fixture-only-not-for-deployment'
@@ -545,6 +546,331 @@ describe('private story export', integration, () => {
     ]) {
       await expectError(await getPage(story.id, cookie, `?${query}`), 400, 'VALIDATION')
     }
+  })
+})
+
+describe('continuation', integration, () => {
+  type App = ReturnType<typeof createApp>
+  const url = `${origin}/api/ai/continue`
+  const suggestion = { observation: 'Token itu bisa muncul lagi.', prose: 'Rara meraih saku mantelnya.', passageId: 'p1' }
+
+  function prose(...blocks: string[]): ProseDocument {
+    return {
+      type: 'doc',
+      content: blocks.map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] })),
+    }
+  }
+
+  async function fixture(content?: ProseDocument) {
+    const { user, cookie } = await writer()
+    const saved = await readStory(await api('/stories', 'POST', cookie, {}))
+    const [volume] = saved.volumes
+    const [chapter] = volume.chapters
+    const body: ContinueRequest = {
+      storyId: saved.id, volumeId: volume.id, chapterId: chapter.id, chapterVersion: chapter.version,
+      cursor: { block: 0, offset: 0 }, language: 'id',
+    }
+    if (content) {
+      expect((await api(`/chapters/${chapter.id}`, 'PUT', cookie, { version: chapter.version, content })).status).toBe(200)
+      body.chapterVersion++
+    }
+    return { body, cookie, user }
+  }
+
+  function post(target: App, body: unknown, cookie?: string, extra?: HeadersInit) {
+    const headers = new Headers({ origin, 'content-type': 'application/json' })
+    if (cookie) headers.set('cookie', cookie)
+    new Headers(extra).forEach((value, key) => headers.set(key, value))
+    return target.request(url, { method: 'POST', headers, body: JSON.stringify(body) }, env)
+  }
+
+  function volume(storyId: string, position: number, id = crypto.randomUUID()) {
+    return {
+      id, statement: env.DB.prepare('INSERT INTO volumes VALUES (?, ?, ?, ?, 1, 1)')
+        .bind(id, storyId, position, 'Volume fixture'),
+    }
+  }
+
+  function chapter(volumeId: string, position: number, content: unknown, version = 1, schemaVersion = 1) {
+    const id = crypto.randomUUID()
+    return {
+      id, statement: env.DB.prepare('INSERT INTO chapters VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)')
+        .bind(id, volumeId, position, 'Chapter fixture', JSON.stringify(content), schemaVersion, version),
+    }
+  }
+
+  it('does not mount continuation without an in-process provider', async () => {
+    const f = await fixture()
+    await expectError(await post(app, f.body), 404, 'NOT_FOUND')
+    await expectError(await app.request(`${url}?fixture=1`, {
+      method: 'POST', headers: {
+        origin, cookie: f.cookie, 'X-Inku-Fixture': 'true', 'AI-Enabled': 'true', 'content-type': 'application/json',
+      },
+      body: JSON.stringify(f.body),
+    }, env), 404, 'NOT_FOUND')
+  })
+
+  it('requires exact Origin and a persisted session, hides mismatched hierarchies, and checks the account precondition', async () => {
+    const f = await fixture()
+    const other = await fixture()
+    const anotherOwnedStory = await readStory(await stories('', 'POST', f.cookie, {}))
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const target = createApp(provider)
+
+    for (const badOrigin of ['null', 'http://127.0.0.1:5173', `${origin}.example.test`, `${origin}/`]) {
+      await expectError(await post(target, f.body, f.cookie, { Origin: badOrigin }), 403, 'FORBIDDEN_ORIGIN')
+    }
+    await expectError(await target.request(url, {
+      method: 'POST', headers: { cookie: f.cookie, 'content-type': 'application/json' }, body: JSON.stringify(f.body),
+    }, env), 403, 'FORBIDDEN_ORIGIN')
+    await expectError(await post(target, f.body, undefined, { 'X-Inku-User': f.user.id }), 401, 'UNAUTHENTICATED')
+    await expectError(await post(target, f.body, `${f.cookie}broken`), 401, 'UNAUTHENTICATED')
+    await expectError(await post(target, f.body, other.cookie, { 'X-Inku-User': f.user.id }), 401, 'UNAUTHENTICATED')
+    await expectError(await post(target, f.body, other.cookie, { 'X-Inku-User': other.user.id }), 404, 'NOT_FOUND')
+
+    for (const body of [
+      { ...f.body, storyId: anotherOwnedStory.id },
+      { ...f.body, volumeId: anotherOwnedStory.volumes[0].id },
+      { ...f.body, chapterId: anotherOwnedStory.volumes[0].chapters[0].id },
+      { ...f.body, chapterId: other.body.chapterId },
+      { ...f.body, chapterId: crypto.randomUUID() },
+      { ...f.body, storyId: crypto.randomUUID() },
+    ]) {
+      await expectError(await post(target, body, f.cookie), 404, 'NOT_FOUND')
+    }
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('rejects extra or malformed input, invalid UTF-16 cursors, and bodies over 16 KiB', async () => {
+    const f = await fixture(prose('Embun 🪶.'))
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const target = createApp(provider)
+    const { body } = f
+    for (const invalid of [
+      null, [], {}, { ...body, text: 'Client manuscript' }, { ...body, history: [] },
+      { ...body, storyId: 'bad' }, { ...body, volumeId: 1 }, { ...body, chapterId: null },
+      { ...body, chapterVersion: 0 }, { ...body, chapterVersion: 1.5 }, { ...body, chapterVersion: 2 ** 53 },
+      { ...body, language: 'fr' }, { ...body, cursor: null }, { ...body, cursor: { ...body.cursor, text: 'extra' } },
+      { ...body, cursor: { block: -1, offset: 0 } }, { ...body, cursor: { block: 0, offset: '1' } },
+      { ...body, cursor: { block: 1, offset: 0 } }, { ...body, cursor: { block: 0, offset: 10 } },
+      { ...body, cursor: { block: 0, offset: 7 } }, // Inside the feather surrogate pair.
+    ]) {
+      await expectError(await post(target, invalid, f.cookie), 400, 'VALIDATION')
+    }
+    await expectError(await post(target, body, f.cookie, { 'content-type': 'text/plain' }), 400, 'VALIDATION')
+    const headers = { origin, cookie: f.cookie, 'content-type': 'application/json' }
+    for (const invalid of ['{', Uint8Array.of(0xff)]) {
+      await expectError(await target.request(url, { method: 'POST', headers, body: invalid }, env), 400, 'VALIDATION')
+    }
+    const json = JSON.stringify(body)
+    const exact = ' '.repeat(16 * 1024 - measureBytes(json)) + json
+    const encoder = new TextEncoder()
+    const over = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(encoder.encode(exact)); controller.enqueue(Uint8Array.of(32)); controller.close() },
+    })
+    const init = { method: 'POST', headers, duplex: 'half' } as const
+    await expectError(await target.request(url, { ...init, body: over }, env), 413, 'TOO_LARGE')
+    expect((await target.request(url, { ...init, body: exact }, env)).status).toBe(200)
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('passes only saved excerpts in story order, and reconstructs an exact callback across gapped volumes', async () => {
+    const prefix = 'Rara menepi.'
+    const f = await fixture(prose(`${prefix} Rahasia setelah kursor.`, 'Blok mendatang'))
+    const { DB } = env
+    const openingVolume = volume(f.body.storyId, 2)
+    const previousVolume = volume(f.body.storyId, 9)
+    const emptyVolume = volume(f.body.storyId, 11)
+    const futureVolume = volume(f.body.storyId, 22)
+    const openingText = 'Kabut menyelimuti dermaga.'
+    const opening = chapter(openingVolume.id, 4, prose(openingText), 3)
+    const quote = 'Token feri 🪶\ntersimpan di sepatu.'
+    const previous = chapter(previousVolume.id, 6, {
+      type: 'doc', content: [
+        { type: 'paragraph' },
+        { type: 'heading', attrs: { level: 2 }, content: [
+          { type: 'text', text: 'Token feri 🪶', marks: [{ type: 'italic' }] },
+          { type: 'hardBreak' }, { type: 'text', text: 'tersimpan di sepatu.' },
+        ] },
+      ],
+    }, 8)
+    await DB.batch([
+      DB.prepare('UPDATE volumes SET position = 16 WHERE id = ?').bind(f.body.volumeId),
+      DB.prepare('UPDATE chapters SET position = 5 WHERE id = ?').bind(f.body.chapterId),
+      futureVolume.statement, emptyVolume.statement, previousVolume.statement, openingVolume.statement,
+      // Unselected chapters deliberately have schemas that could not be parsed as prose.
+      chapter(futureVolume.id, 2, { futureVolume: 'Jangan kirim volume mendatang' }, 1, 99).statement,
+      chapter(f.body.volumeId, 8, { futureChapter: 'Jangan kirim bab mendatang' }, 1, 99).statement,
+      previous.statement,
+      chapter(previousVolume.id, 3, { omitted: 'Jangan kirim bagian yang dilewatkan' }, 1, 99).statement,
+      opening.statement,
+    ])
+    const snapshot = () => DB.batch([
+      DB.prepare('SELECT * FROM stories WHERE id = ?').bind(f.body.storyId),
+      DB.prepare('SELECT * FROM volumes WHERE story_id = ? ORDER BY position').bind(f.body.storyId),
+      DB.prepare(`SELECT chapters.* FROM chapters JOIN volumes ON volumes.id = chapters.volume_id
+        WHERE volumes.story_id = ? ORDER BY volumes.position, chapters.position`).bind(f.body.storyId),
+      DB.prepare('SELECT * FROM ai_usage_daily ORDER BY day_utc, subject_key'),
+    ]).then((results) => results.map(({ results }) => results))
+    const before = await snapshot()
+
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue({ ...suggestion, passageId: 'p2' })
+    const response = await post(createApp(provider), { ...f.body, cursor: { block: 0, offset: prefix.length } },
+      f.cookie, { 'X-Inku-User': f.user.id })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe(noStore)
+    expect(provider.mock.calls).toEqual([[{ language: 'id', excerpts: [
+      { id: 'p1', text: openingText }, { id: 'p2', text: quote }, { id: 'p3', text: prefix },
+    ] }]])
+    expect(await response.json()).toEqual({
+      version: 2, partialContext: true, prose: suggestion.prose, observation: suggestion.observation,
+      citation: { chapterId: previous.id, chapterVersion: 8, block: 1, start: 0, end: quote.length, quote },
+    })
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('deduplicates the opening when it is the previous chapter and uses it at an empty active cursor', async () => {
+    const quote = 'The brass token was in her boot.'
+    const f = await fixture(prose(quote))
+    const second = chapter(f.body.volumeId, 6, DEFAULT_DOC, 4)
+    await second.statement.run()
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue({
+      observation: 'The token is still in her boot.', prose: 'She slipped off the boot.', passageId: 'p1',
+    })
+    const response = await post(createApp(provider), {
+      ...f.body, chapterId: second.id, chapterVersion: 4, language: 'en',
+    }, f.cookie)
+    expect(response.status).toBe(200)
+    expect(provider.mock.calls).toEqual([[{ language: 'en', excerpts: [{ id: 'p1', text: quote }] }]])
+    expect(await response.json()).toEqual({
+      version: 4, partialContext: false, observation: 'The token is still in her boot.', prose: 'She slipped off the boot.',
+      citation: { chapterId: f.body.chapterId, chapterVersion: 2, block: 0, start: 0, end: quote.length, quote },
+    })
+  })
+
+  it('reports no context without calling the provider, even when later text exists', async () => {
+    const f = await fixture()
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const target = createApp(provider)
+    async function check(version: number, offset: number) {
+      const response = await post(target, { ...f.body, chapterVersion: version, cursor: { block: 0, offset } }, f.cookie)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe(noStore)
+      expect(await response.json()).toEqual({ version, partialContext: false, prose: null, observation: null, citation: null })
+    }
+    await check(1, 0)
+    await chapter(f.body.volumeId, 3, prose('Bab mendatang')).statement.run()
+    const content = prose('   Teks setelah kursor.', 'Blok setelah kursor.')
+    expect((await api(`/chapters/${f.body.chapterId}`, 'PUT', f.cookie, { version: 1, content })).status).toBe(200)
+    await check(2, 3)
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('rejects stale requests before calling and discards results if active, opening or previous versions change', async () => {
+    const f = await fixture(prose('Pembukaan'))
+    const previous = chapter(f.body.volumeId, 4, prose('Sebelumnya'))
+    const active = chapter(f.body.volumeId, 8, prose('Hari ini'))
+    await env.DB.batch([previous.statement, active.statement])
+    const body = { ...f.body, chapterId: active.id, chapterVersion: 1, cursor: { block: 0, offset: 8 } }
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const target = createApp(provider)
+    await expectError(await post(target, { ...body, chapterVersion: 2 }, f.cookie), 409, 'VERSION_CONFLICT',
+      { currentVersion: 1 })
+    expect(provider).not.toHaveBeenCalled()
+
+    for (const id of [previous.id, f.body.chapterId, active.id]) {
+      provider.mockImplementationOnce(async () => {
+        await env.DB.prepare('UPDATE chapters SET version = version + 1 WHERE id = ?').bind(id).run()
+        return suggestion
+      })
+      await expectError(await post(target, body, f.cookie), 409, 'VERSION_CONFLICT',
+        id === active.id ? { currentVersion: 2 } : {})
+    }
+    expect(provider).toHaveBeenCalledTimes(3)
+  })
+
+  it('discards a result when source selection or active ownership changes while the provider is pending', async () => {
+    const f = await fixture(prose('Permulaan'))
+    const recipient = await writer()
+    const active = chapter(f.body.volumeId, 8, prose('Hari ini'))
+    await active.statement.run()
+    const body = { ...f.body, chapterId: active.id, chapterVersion: 1 }
+    const provider = vi.fn<ContinuationProvider>()
+      .mockImplementationOnce(async () => {
+        await chapter(f.body.volumeId, 4, prose('Pendatang baru')).statement.run()
+        return suggestion
+      })
+      .mockImplementationOnce(async () => {
+        await env.DB.prepare('UPDATE stories SET user_id = ? WHERE id = ?').bind(recipient.user.id, body.storyId).run()
+        return suggestion
+      })
+    const target = createApp(provider)
+    await expectError(await post(target, body, f.cookie), 409, 'VERSION_CONFLICT')
+    await expectError(await post(target, body, f.cookie), 404, 'NOT_FOUND')
+    expect(provider).toHaveBeenCalledTimes(2)
+  })
+
+  it('validates stored schema and prose in selected sources without involving the provider', async () => {
+    const f = await fixture(prose('Saksi sebelumnya.'))
+    const active = chapter(f.body.volumeId, 4, prose('Sekarang.'), 1, 2)
+    await active.statement.run()
+    const body = { ...f.body, chapterId: active.id, chapterVersion: 1 }
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const target = createApp(provider)
+    await expectError(await post(target, body, f.cookie), 503, 'DEPENDENCY_UNAVAILABLE')
+    await env.DB.batch([
+      env.DB.prepare('UPDATE chapters SET schema_version = 1 WHERE id = ?').bind(active.id),
+      env.DB.prepare('UPDATE chapters SET schema_version = 2 WHERE id = ?').bind(f.body.chapterId),
+    ])
+    await expectError(await post(target, body, f.cookie), 503, 'DEPENDENCY_UNAVAILABLE')
+    await env.DB.prepare('UPDATE chapters SET schema_version = 1, content_json = ? WHERE id = ?')
+      .bind(JSON.stringify({ type: 'doc', content: [{ type: 'codeBlock' }] }), f.body.chapterId).run()
+    await expectError(await post(target, body, f.cookie), 503, 'DEPENDENCY_UNAVAILABLE')
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('withholds unsupported observations and citations, rejects malformed/oversized results, and sanitizes provider errors', async () => {
+    const text = 'Hujan berhenti.'
+    const f = await fixture(prose(text))
+    const body = { ...f.body, cursor: { block: 0, offset: text.length } }
+    const provider = vi.fn<ContinuationProvider>()
+    const target = createApp(provider)
+    for (const passageId of [null, 'p999', `${f.body.chapterId}:2:0:0:${text.length}`]) {
+      provider.mockResolvedValueOnce({ ...suggestion, passageId })
+      const response = await post(target, body, f.cookie)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        version: 2, partialContext: false, prose: suggestion.prose, observation: null, citation: null,
+      })
+    }
+    for (const malformed of [
+      'not a JSON object', [], { prose: 'incomplete' },
+      { ...suggestion, quote: 'Kutipan palsu' }, { ...suggestion, observation: 5 },
+      { ...suggestion, passageId: [] }, { ...suggestion, passageId: 'p'.repeat(65) },
+      { ...suggestion, observation: '界'.repeat(401) }, { ...suggestion, prose: '界'.repeat(2667) },
+      { ...suggestion, prose: '  ' },
+    ]) {
+      provider.mockResolvedValueOnce(malformed)
+      await expectError(await post(target, body, f.cookie), 502, 'BAD_INFERENCE')
+    }
+    provider.mockRejectedValueOnce(new Error('Provider failure includes private text'))
+    await expectError(await post(target, body, f.cookie), 503, 'DEPENDENCY_UNAVAILABLE')
+  })
+
+  it('keeps the serialized excerpt array within 19,200 UTF-8 bytes', async () => {
+    const text = '界\\"🪶'.repeat(10_000)
+    const f = await fixture(prose(text))
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const response = await post(createApp(provider), {
+      ...f.body, cursor: { block: 0, offset: text.length },
+    }, f.cookie)
+    expect(response.status).toBe(200)
+    expect(provider).toHaveBeenCalledOnce()
+    const [[input]] = provider.mock.calls
+    const bytes = measureBytes(JSON.stringify(input.excerpts))
+    expect(bytes).toBeLessThanOrEqual(19_200)
+    expect(bytes).toBeGreaterThan(18_000)
+    expect(await response.json()).toMatchObject({ partialContext: true })
   })
 })
 

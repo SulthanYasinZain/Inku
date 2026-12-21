@@ -69,6 +69,31 @@ export type StoryExportPage = {
   nextCursor: string | null
 }
 
+export type ContinueRequest = {
+  storyId: string
+  volumeId: string
+  chapterId: string
+  chapterVersion: number
+  cursor: { block: number; offset: number }
+  language: 'id' | 'en'
+}
+
+export type ContinueResult = {
+  version: number
+  partialContext: boolean
+  // Null prose means no eligible context; no provider was called.
+  prose: string | null
+  observation: string | null
+  citation: {
+    chapterId: string
+    chapterVersion: number
+    block: number
+    start: number
+    end: number
+    quote: string
+  } | null
+}
+
 export interface ChapterWrite {
   version: number
   schemaVersion?: number
