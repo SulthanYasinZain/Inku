@@ -1,19 +1,20 @@
 import type { ReactNode } from 'react'
 import { DotField } from './DotField'
+import { privacyTitles, type Language } from './i18n'
+import { quietClass } from './ui'
 
 const copy = {
   id: {
-    headline: 'Teman menulis yang mengingat ceritamu.',
-    subline: 'Lanjutkan cerita yang sudah kamu mulai, dengan detail dari bagian sebelumnya yang muncul saat kamu membutuhkannya.',
-    preview: 'Pratinjau segera hadir',
-    previewNote: 'Tangkapan layar editor akan ditampilkan di sini.',
-    previewAlt: 'Tangkapan layar editor Inku',
+    headline: 'Ruang tenang untuk menulis cerita.',
+    subline: 'Dari kalimat pertama sampai bab terakhir, lanjutkan cerita dari bagian yang kamu tinggalkan.',
+    loginPrivacy: 'Draf pribadimu disimpan di cloud.',
+    previewImage: '/landing-preview.webp',
+    previewAlt: 'Editor Inku dalam bahasa Indonesia, dengan daftar bab di samping naskah.',
     how: 'Cara kerja',
-    development: 'Editor dan bantuan menulis masih dalam pengembangan.',
     steps: [
-      'Menulis di editor yang tenang.',
-      'Minta bantuan saat buntu.',
-      'Lihat kutipan dari bagian sebelumnya yang mendasari setiap saran.',
+      'Susun cerita menjadi volume dan bab di perpustakaan pribadimu.',
+      'Inku menyimpan tulisanmu secara otomatis. Ekspor naskah sebagai berkas teks biasa.',
+      'Jika bantuan AI diaktifkan, minta saran untuk melanjutkan cerita berdasarkan cuplikan drafmu. Kamu yang menentukan bagian mana yang dipakai.',
     ],
     madeBy: 'Dibuat oleh Muhammad Sulthan Yasin Zain.',
     history: 'Dibangun ulang pada 2026 · prototipe awal 2024 oleh Tim Atur Aja',
@@ -21,17 +22,16 @@ const copy = {
     resume: 'Lanjutkan animasi',
   },
   en: {
-    headline: 'A writing companion that remembers your story.',
-    subline: 'Pick up the story you started, with details from earlier pages resurfacing when you need them.',
-    preview: 'Preview coming soon',
-    previewNote: 'The editor screenshot will go here.',
-    previewAlt: 'Screenshot of the Inku editor',
+    headline: 'A quiet place to write your story.',
+    subline: 'From your first line to the final chapter, pick up where you left off.',
+    loginPrivacy: 'Your private drafts are saved to the cloud.',
+    previewImage: '/landing-preview-en.webp',
+    previewAlt: 'Inku’s English-language editor, with a chapter list beside the manuscript.',
     how: 'How it works',
-    development: 'The editor and writing assistance are still in development.',
     steps: [
-      'Write in a quiet editor.',
-      'Ask for help when stuck.',
-      'See the earlier passage behind every suggestion.',
+      'Organize your story into volumes and chapters in your private library.',
+      'Inku saves as you write. Export your manuscript as a plain-text file.',
+      'If AI assistance is enabled, ask for a continuation based on passages from your draft. You choose what to keep.',
     ],
     madeBy: 'Made by Muhammad Sulthan Yasin Zain.',
     history: 'Rebuilt in 2026 · original 2024 prototype by Tim Atur Aja',
@@ -40,27 +40,28 @@ const copy = {
   },
 }
 
-// Add public/landing-preview.webp and set this to '/landing-preview.webp' when the editor is ready.
-const PREVIEW_IMAGE: string | null = null
-
-function Wordmark() {
-  return (
-    <p className="landing-wordmark">
+export function Wordmark({ homeLabel }: { homeLabel?: string }) {
+  const mark = (
+    <>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
         <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
       </svg>
       Inku
-    </p>
+    </>
   )
+
+  return homeLabel
+    ? <a className="landing-wordmark privacy-home" href="/" aria-label={homeLabel}>{mark}</a>
+    : <p className="landing-wordmark">{mark}</p>
 }
 
-export function Landing({ language, languageSwitch, signInAction, privacyDisclosure }: {
-  language: keyof typeof copy
+export function Landing({ language, languageSwitch, signInAction }: {
+  language: Language
   languageSwitch: ReactNode
   signInAction: ReactNode
-  privacyDisclosure: ReactNode
 }) {
   const text = copy[language]
+  const privacy = privacyTitles[language]
 
   return (
     <>
@@ -73,29 +74,23 @@ export function Landing({ language, languageSwitch, signInAction, privacyDisclos
           <div className="landing-hero-copy">
             <h1 id="landing-headline">{text.headline}</h1>
             <p>{text.subline}</p>
-            {signInAction}
+            <div className="landing-access">
+              {signInAction}
+              <p className="landing-privacy-note">{text.loginPrivacy}</p>
+              <a href="/privacy" className="landing-public-link">{privacy}</a>
+            </div>
           </div>
           <DotField pauseLabel={text.pause} resumeLabel={text.resume} />
         </section>
         <div className="landing-editorial">
           <figure className="landing-preview">
-            {PREVIEW_IMAGE ? (
-              <img src={PREVIEW_IMAGE} alt={text.previewAlt} width="1600" height="1000" loading="lazy" />
-            ) : (
-              <figcaption>
-                <p>{text.preview}</p>
-                <p>{text.previewNote}</p>
-              </figcaption>
-            )}
+            <img src={text.previewImage} alt={text.previewAlt} width="1600" height="1000" loading="lazy" />
           </figure>
           <section className="landing-how" aria-labelledby="landing-how-heading">
-            <div>
-              <h2 id="landing-how-heading">{text.how}</h2>
-              <p className="landing-development">{text.development}</p>
-            </div>
-            <ol role="list">
+            <h2 id="landing-how-heading">{text.how}</h2>
+            <ul role="list">
               {text.steps.map((step) => <li key={step}>{step}</li>)}
-            </ol>
+            </ul>
           </section>
         </div>
       </main>
@@ -107,7 +102,7 @@ export function Landing({ language, languageSwitch, signInAction, privacyDisclos
           </div>
           <div className="landing-footer-controls">
             {languageSwitch}
-            {privacyDisclosure}
+            <a href="/privacy" className={`${quietClass} px-2 text-sm underline underline-offset-4`}>{privacy}</a>
           </div>
         </div>
       </footer>

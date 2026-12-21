@@ -3,7 +3,8 @@ import type { Language } from '../i18n'
 import { storyHref } from './api'
 import type { LibraryCopy } from './copy'
 
-export const bookLinkId = (id: string) => `shelf-book-${id}`
+const bookLinkId = (id: string) => `shelf-book-${id}`
+export const bookActionId = (id: string) => `shelf-actions-${id}`
 
 export function Bookshelf({ list, language, text, creating, onCreate, onAction }: {
   list: StoryList
@@ -35,7 +36,7 @@ export function Bookshelf({ list, language, text, creating, onCreate, onAction }
                   <span className="book-pages" />
                 </span>
               </a>
-              <button type="button" className="book-actions" aria-haspopup="dialog"
+              <button id={bookActionId(story.id)} type="button" className="book-actions" aria-haspopup="dialog"
                 aria-label={`${text.storyActions}: ${story.title}`}
                 onClick={() => onAction(story)}>
                 <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -55,7 +56,7 @@ export function Bookshelf({ list, language, text, creating, onCreate, onAction }
         <li key={`empty-${index}`} className="shelf-slot">
           <div className="shelf-stage">
             <button type="button" className="book-empty" onClick={onCreate} disabled={creating}
-              aria-label={`${text.emptySlot}: ${creating ? text.creating : text.newStory}`}>
+              aria-label={`${text.emptySlot}: ${text.newStory}`}>
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
                 <path d="M10 4v12M4 10h12" />
               </svg>

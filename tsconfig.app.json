@@ -11,5 +11,5 @@
     "types": ["vite/client"],
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.app.tsbuildinfo"
   },
-  "include": ["src", "shared"]
+  "include": ["src", "shared", "tests/public-ui.test.ts", "tests/signed-in-copy.test.ts"]
 }

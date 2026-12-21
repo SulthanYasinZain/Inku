@@ -53,7 +53,7 @@ Inku is a writing workspace. Keep it quiet, legible, and light-only; let the wri
 
 ## Landing preview
 
-Keep the 16:10 preview frame in `src/Landing.tsx` as an explicit placeholder until a real editor screenshot exists. To fill it, add `public/landing-preview.webp` (preferably 1600 × 1000) and set `PREVIEW_IMAGE` to `'/landing-preview.webp'`. The frame reserves the same space before and after the swap.
+Keep the 16:10 preview frame in `src/Landing.tsx` and show a real editor screenshot in the current UI language. Capture at 1600 × 1000 using only synthetic stories, with no personal or account information. Use `public/landing-preview.webp` (`/landing-preview.webp`) for Indonesian and `public/landing-preview-en.webp` (`/landing-preview-en.webp`) for English. Keep the reserved layout space and localize the image's alternative text.
 
 ## Voice
 

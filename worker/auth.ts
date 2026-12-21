@@ -28,6 +28,7 @@ export function createAuth(env: AuthEnv) {
 
   const google = googleProvider(env)
   const apiKey = env.BETTER_AUTH_API_KEY?.trim()
+  const appURL = new URL(env.BETTER_AUTH_URL)
 
   return betterAuth({
     database: env.DB,
@@ -36,10 +37,12 @@ export function createAuth(env: AuthEnv) {
     secret,
     plugins: apiKey ? [dash({ apiKey })] : [],
     socialProviders: google ? { google } : {},
-    trustedOrigins: ['http://localhost:5173', 'https://inku.mavetro.tech'],
+    trustedOrigins: [appURL.origin],
     account: { encryptOAuthTokens: true },
     advanced: {
-      useSecureCookies: new URL(env.BETTER_AUTH_URL).protocol === 'https:',
+      // Keep origin validation enabled in tests as well as in production.
+      disableOriginCheck: false,
+      useSecureCookies: appURL.protocol === 'https:',
       defaultCookieAttributes: { sameSite: 'lax', httpOnly: true },
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
     },

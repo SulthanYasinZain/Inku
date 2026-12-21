@@ -8,7 +8,7 @@ import { RecoveryShelf } from './RecoveryShelf'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, headingClass, quietClass } from '../ui'
 import { requestStoryApi, storiesApi, StoryApiError, storyHref, useStoryResource } from './api'
-import { bookLinkId, Bookshelf } from './Bookshelf'
+import { bookActionId, Bookshelf } from './Bookshelf'
 import { libraryCopy, type LibraryCopy } from './copy'
 import { StoryDialog } from './StoryDialog'
 
@@ -35,7 +35,7 @@ function Library({ text, language, userId, onUnauthorized }: {
 
   useLayoutEffect(() => {
     if (actionStory || returnFocus.current === undefined) return
-    const book = returnFocus.current ? document.getElementById(bookLinkId(returnFocus.current)) : null
+    const book = returnFocus.current ? document.getElementById(bookActionId(returnFocus.current)) : null
     const target = book ?? heading.current
     target?.focus()
     returnFocus.current = undefined
@@ -61,8 +61,8 @@ function Library({ text, language, userId, onUnauthorized }: {
     }
   }
 
-  function closeStoryDialog(restoreBook: boolean) {
-    returnFocus.current = restoreBook ? actionStory?.id ?? null : null
+  function closeStoryDialog(restoreAction: boolean) {
+    returnFocus.current = restoreAction ? actionStory?.id ?? null : null
     setActionStory(undefined)
   }
 
@@ -96,6 +96,7 @@ function Library({ text, language, userId, onUnauthorized }: {
           aria-describedby={showNotice ? 'library-notice' : undefined}
         >{creating ? text.creating : text.newStory}</button>
       </div>
+      <p role="status" className="sr-only">{creating ? text.creating : ''}</p>
       {showNotice && (
         <p id="library-notice" role={notice ? 'alert' : undefined} className={`mt-3 ${detailClass}`}>
           {notice === 'createError' ? text.createError : text.atCapacity}
@@ -164,8 +165,17 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
   const [editorsUnverified, setEditorsUnverified] = useState(false)
   const leaveAbort = useRef<AbortController>(null)
   const mounted = useRef(false)
+  const signOutButton = useRef<HTMLButtonElement>(null)
+  const restoreSignOutFocus = useRef(false)
   const text = libraryCopy[language]
   const leaving = leaveMode !== undefined
+  const showSignOutDialog = !!pending || checkFailed
+
+  useLayoutEffect(() => {
+    if (leaving || showSignOutDialog || !restoreSignOutFocus.current) return
+    restoreSignOutFocus.current = false
+    if (document.activeElement === document.body) signOutButton.current?.focus()
+  }, [leaving, showSignOutDialog])
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -269,7 +279,9 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
           <p className="flex min-h-tap items-center font-serif text-2xl leading-heading tracking-heading">Inku</p>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 text-sm">
             <p className="min-w-0 wrap-anywhere text-secondary-ink"><bdi>{email}</bdi></p>
-            <button type="button" className={`${quietClass} shrink-0 px-2`} onClick={() => void leave()} disabled={leaving}>
+            <a href="/privacy" className={`${quietClass} px-2 underline underline-offset-4`}>{text.privacy}</a>
+            <button ref={signOutButton} type="button" className={`${quietClass} shrink-0 px-2`} disabled={leaving}
+              onClick={() => { restoreSignOutFocus.current = true; void leave() }}>
               {leaving ? text.signingOut : text.signOut}
             </button>
             {languageSwitch}
@@ -291,21 +303,22 @@ export function Workspace({ language, email, languageSwitch, storyId, userId, se
             ))}
           </ul>
           {discardFailed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.discardSignOutError}</p>}
+          {leaveMode === 'discard' && <p role="status" className={`mt-3 ${detailClass}`}>{text.discardingDrafts}</p>}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <button type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
+            <button data-initial-focus type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
               onClick={() => setPending(undefined)}>{text.cancel}</button>
             <button type="button" className={buttonClass} disabled={leaving}
-              onClick={() => void leave('discard')}>{leaving ? text.signingOut : text.discardSignOut}</button>
+              onClick={() => void leave('discard')}>{text.discardSignOut}</button>
           </div>
         </EditorDialog>
       )}
-      {checkFailed && (
+      {checkFailed && !pending && (
         <EditorDialog title={editorsUnverified ? text.signOutEditorsTitle : text.signOutCheckTitle}
           body={editorsUnverified ? text.signOutEditorsBody : text.signOutCheckBody} locked={leaving}
           onClose={() => setCheckFailed(false)}>
           {failed && <p role="alert" className={`mt-3 ${detailClass}`}>{text.signOutError}</p>}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <button type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
+            <button data-initial-focus type="button" className={`${quietClass} px-3 text-sm`} disabled={leaving}
               onClick={() => setCheckFailed(false)}>{text.cancel}</button>
             <button type="button" className={buttonClass} disabled={leaving}
               onClick={() => void leave()}>{leaveMode === 'check' ? text.checkingDrafts : text.retry}</button>

@@ -12,7 +12,7 @@ const issues = {
     burst: 'Too many requests in a short time. Wait a minute, then try again.',
     personal: 'You’ve reached your daily suggestion limit. It resets at midnight UTC.',
     global: 'Inku has reached its shared daily suggestion limit. It resets at midnight UTC.',
-    provider: 'Cloudflare AI has reached its usage limit. Try again later.',
+    provider: 'Cloudflare Workers AI has reached its usage limit. Try again later.',
     unavailable: 'Suggestions are currently unavailable. You can still write, save, and export.',
     failed: 'Couldn’t complete the suggestion. Try again; your draft hasn’t changed.',
   },
@@ -26,7 +26,7 @@ const issues = {
     burst: 'Terlalu banyak permintaan dalam waktu singkat. Tunggu satu menit, lalu coba lagi.',
     personal: 'Batas saran harianmu tercapai. Batas diatur ulang pada tengah malam UTC.',
     global: 'Batas saran harian bersama Inku tercapai. Batas diatur ulang pada tengah malam UTC.',
-    provider: 'Batas penggunaan Cloudflare AI tercapai. Coba lagi nanti.',
+    provider: 'Batas penggunaan Cloudflare Workers AI tercapai. Coba lagi nanti.',
     unavailable: 'Saran sedang tidak tersedia. Kamu tetap bisa menulis, menyimpan, dan mengekspor.',
     failed: 'Saran tidak berhasil diproses. Coba lagi; drafmu tidak berubah.',
   },
@@ -35,7 +35,8 @@ const issues = {
 export const continuationCopy = {
   en: {
     help: 'Help me continue',
-    disclosure: 'Selected passages from your saved story are sent to Cloudflare AI to make a suggestion.',
+    disclosure: 'AI suggestions are optional. When you request one, Inku sends excerpts from your saved story to Cloudflare Workers AI to generate it.',
+    privacyNewTab: 'Privacy (opens in a new tab)',
     send: 'Get suggestion', close: 'Close', working: 'Syncing your draft and looking for a continuation…',
     title: 'Suggested continuation', partial: 'Only part of your story was considered.',
     noMatch: 'No earlier passage was matched to this suggestion.',
@@ -49,7 +50,8 @@ export const continuationCopy = {
   },
   id: {
     help: 'Bantu lanjutkan',
-    disclosure: 'Kutipan terpilih dari cerita yang sudah tersimpan dikirim ke Cloudflare AI untuk membuat saran.',
+    disclosure: 'Saran AI bersifat opsional. Saat kamu meminta saran, Inku mengirim kutipan dari cerita yang tersimpan ke Cloudflare Workers AI untuk membuatnya.',
+    privacyNewTab: 'Privasi (dibuka di tab baru)',
     send: 'Minta saran', close: 'Tutup', working: 'Menyinkronkan draf dan mencari kelanjutan…',
     title: 'Saran kelanjutan', partial: 'Hanya sebagian ceritamu yang dipertimbangkan.',
     noMatch: 'Tidak ada kutipan sebelumnya yang cocok dengan saran ini.',

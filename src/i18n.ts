@@ -1,6 +1,13 @@
 export const languages = ['id', 'en'] as const
 export type Language = (typeof languages)[number]
 
+export const languageLabels = {
+  id: { group: 'Bahasa', name: 'Bahasa Indonesia' },
+  en: { group: 'Language', name: 'English' },
+} satisfies Record<Language, { group: string; name: string }>
+
+export const privacyTitles = { id: 'Privasi', en: 'Privacy' } satisfies Record<Language, string>
+
 const languageKey = 'inku:language'
 
 export function initialLanguage(): Language {

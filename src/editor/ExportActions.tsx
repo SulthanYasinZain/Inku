@@ -98,7 +98,7 @@ export function ExportActions({ storyId, text, descriptionId, cancelText, onClos
           disabled={busy} onClick={downloadChapter}>{savedChapter ? text.savedChapter : text.chapter}</button>
       )}
       <div className="mt-6 flex flex-wrap justify-end gap-2">
-        <button ref={cancelButton} type="button" className={`${quietClass} px-4 text-sm`}
+        <button ref={cancelButton} data-initial-focus type="button" className={`${quietClass} px-4 text-sm`}
           onClick={() => { flight.current?.abort(); onClose() }}>{cancelText}</button>
         <button type="button" className={buttonClass} disabled={busy} onClick={() => void exportStory()}>
           {text.story}

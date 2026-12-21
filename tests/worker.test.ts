@@ -129,35 +129,47 @@ it('enables the dashboard only with a key and keeps the auth health endpoint ava
   expect(await health.json()).toEqual({ ok: true })
 })
 
-it('requires both Google bindings and starts OAuth with secure production cookies', async () => {
+it('requires both Google bindings to configure sign-in', async () => {
   const partialEnv = { ...env, GOOGLE_CLIENT_ID: 'test-client' }
   const config = await app.request('/api/auth-config', undefined, partialEnv)
   expect(await config.json()).toEqual({ googleConfigured: false })
   expect(config.headers.get('Cache-Control')).toBe(noStore)
 
-  const production = 'https://inku.mavetro.tech'
-  const configured = {
-    ...partialEnv,
-    BETTER_AUTH_URL: production,
-    GOOGLE_CLIENT_SECRET: 'test-client-secret',
-  }
+  const configured = { ...partialEnv, GOOGLE_CLIENT_SECRET: 'test-client-secret' }
   const enabled = await app.request('/api/auth-config', undefined, configured)
   expect(await enabled.json()).toEqual({ googleConfigured: true })
+})
 
-  const begin = await app.request(`${production}/api/auth/sign-in/social`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', origin: production },
-    body: JSON.stringify({ provider: 'google', callbackURL: '/' }),
+const production = 'https://inku.mavetro.tech'
+
+it.each([
+  { appOrigin: origin, otherOrigin: production, secure: false },
+  { appOrigin: production, otherOrigin: origin, secure: true },
+])('starts Google OAuth only with local return URLs at $appOrigin', async ({ appOrigin, otherOrigin, secure }) => {
+  const configured = {
+    ...env, BETTER_AUTH_URL: appOrigin, GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-client-secret',
+  }
+  const storyPath = '/stories/00000000-0000-4000-8000-000000000003?chapter=00000000-0000-4000-8000-000000000004'
+  const start = (callbackURL: string) => api('/auth/sign-in/social', 'POST', undefined, {
+    provider: 'google', callbackURL,
   }, configured)
+
+  const begin = await start(storyPath)
   expect(begin.status).toBe(200)
   expect(begin.headers.get('Cache-Control')).toBe(noStore)
   const authorize = new URL((await readJson<{ url: string }>(begin)).url)
   expect(authorize.origin).toBe('https://accounts.google.com')
-  expect(authorize.searchParams.get('redirect_uri')).toBe(`${production}/api/auth/callback/google`)
+  expect(authorize.searchParams.get('redirect_uri')).toBe(`${appOrigin}/api/auth/callback/google`)
   expect(authorize.searchParams.get('access_type')).toBe('online')
-  expect(begin.headers.get('Set-Cookie')).toMatch(/HttpOnly/i)
-  expect(begin.headers.get('Set-Cookie')).toMatch(/SameSite=Lax/i)
-  expect(begin.headers.get('Set-Cookie')).toMatch(/;\s*Secure/i)
+  const cookie = begin.headers.get('Set-Cookie') ?? ''
+  expect(cookie).toMatch(/HttpOnly/i)
+  expect(cookie).toMatch(/SameSite=Lax/i)
+  expect(/;\s*Secure\b/i.test(cookie)).toBe(secure)
+
+  const rejected = await start(`${otherOrigin}${storyPath}`)
+  expect(rejected.status).toBe(403)
+  expect(await rejected.json()).toMatchObject({ code: 'INVALID_CALLBACK_URL' })
+  expect(rejected.headers.has('Set-Cookie')).toBe(false)
 })
 
 it('enforces writing limits and ownership cascades in D1', async () => {

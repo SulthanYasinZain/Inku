@@ -17,9 +17,9 @@ export function EditorDialog({ title, body, locked, onClose, children }: {
   useLayoutEffect(() => {
     const element = dialog.current!
     element.showModal()
-    const field = element.querySelector<HTMLInputElement>('input')
-    field?.focus()
-    field?.select()
+    const initial = element.querySelector<HTMLElement>('[data-initial-focus], input')
+    initial?.focus()
+    if (initial instanceof HTMLInputElement) initial.select()
     return () => element.close()
   }, [])
   return (
@@ -65,12 +65,13 @@ export function RenameDialog({ kind, currentTitle, text, library, locked, onClos
           {kind === 'chapter' ? text.chapterTitle : text.volumeTitle}
         </label>
         <input ref={input} id={fieldId} value={value} readOnly={locked} dir="auto"
-          aria-invalid={error === 'validation' || undefined} aria-describedby={error ? errorId : undefined}
+          aria-invalid={error === 'validation' || undefined} aria-describedby={error === 'validation' ? errorId : undefined}
           className="mt-2 min-h-tap w-full rounded-md border border-muted bg-surface px-3"
           onChange={(event) => { setValue(event.target.value); setError(undefined) }} />
         {error && <p id={errorId} role="alert" className={`mt-3 ${detailClass}`}>
           {error === 'validation' ? library.titleHelp(STORY_TITLE_LIMIT) : text.renameError}
         </p>}
+        <p role="status" className="sr-only">{locked ? text.saving : ''}</p>
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           <button type="button" className={`${quietClass} px-3 text-sm`} disabled={locked} onClick={onClose}>
             {library.cancel}

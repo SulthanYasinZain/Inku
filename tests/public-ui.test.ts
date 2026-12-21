@@ -1,0 +1,69 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import App from '../src/App'
+
+const useSession = vi.hoisted(() => vi.fn())
+vi.mock('../src/auth/auth-client', () => ({ useSession, signIn: {} }))
+vi.mock('../src/library/Workspace', () => ({ Workspace: () => null }))
+
+function renderRoute(pathname: string, language: 'id' | 'en') {
+  vi.stubGlobal('window', { location: { pathname } })
+  vi.stubGlobal('localStorage', { getItem: () => language })
+  return renderToStaticMarkup(createElement(App))
+}
+
+afterEach(() => {
+  useSession.mockReset()
+  vi.unstubAllGlobals()
+})
+
+describe('public privacy route', () => {
+  it.each(['/privacy', '/privacy/'])('renders %s in English without subscribing to auth', (path) => {
+    useSession.mockImplementation(() => { throw new Error('Session is unavailable') })
+    const page = renderRoute(path, 'en')
+
+    expect(page).toContain('<h1 id="privacy-title">Privacy</h1>')
+    expect(page).toContain('href="/" aria-label="Inku home"')
+    expect(page).toContain('aria-label="English" aria-pressed="true"')
+    expect(page).toContain('Cloudflare D1')
+    expect(page).toContain('aren’t end-to-end encrypted')
+    expect(page).toContain('only when you ask for a suggestion')
+    expect(page).toContain('up to seven days')
+    expect(page).not.toContain('Continue with Google')
+    expect(useSession).not.toHaveBeenCalled()
+  })
+
+  it('localizes the policy, navigation and controls in Indonesian', () => {
+    const page = renderRoute('/privacy', 'id')
+
+    expect(page).toContain('<h1 id="privacy-title">Privasi</h1>')
+    expect(page).toContain('href="/" aria-label="Inku, beranda"')
+    expect(page).toContain('aria-label="Bahasa Indonesia" aria-pressed="true"')
+    expect(page).toContain('Cloudflare Workers AI saat kamu meminta saran')
+    expect(page).toContain('tidak selalu menghapus salinan ini')
+    expect(page).toContain('hingga tujuh hari')
+    expect(page).toContain('perangkat yang tidak terhubung')
+    expect(useSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('landing privacy and editor preview', () => {
+  it.each([
+    ['id', 'Privasi', 'Draf pribadimu disimpan di cloud.', '/landing-preview.webp',
+      'Editor Inku dalam bahasa Indonesia', 'Jika bantuan AI diaktifkan'],
+    ['en', 'Privacy', 'Your private drafts are saved to the cloud.', '/landing-preview-en.webp',
+      'Inku’s English-language editor', 'If AI assistance is enabled'],
+  ] as const)('renders disclosure links and the localized %s preview', (language, label, disclosure, asset, alt, aiCondition) => {
+    useSession.mockReturnValue({ data: null, isPending: false })
+    const page = renderRoute('/', language)
+
+    expect(page.match(new RegExp(`href="/privacy"[^>]*>${label}</a>`, 'g'))).toHaveLength(2)
+    expect(page).toContain(disclosure)
+    expect(page).toContain(`src="${asset}" alt="${alt}`)
+    expect(page).toContain('width="1600" height="1000"')
+    expect(page).toContain(aiCondition)
+    expect(page).not.toContain('<details>')
+    expect(useSession).toHaveBeenCalledOnce()
+  })
+})

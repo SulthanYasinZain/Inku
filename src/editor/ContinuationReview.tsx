@@ -230,13 +230,19 @@ export function useContinuation(editor: Editor, config: ContinuationConfig | und
   return { toggle, review: view && (
     <section ref={panel} className="writing-continuation font-sans text-sm text-secondary-ink" id={panelId} aria-labelledby={panelId + '-heading'}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); dismiss() } }}>
-      <h3 ref={heading} tabIndex={-1} id={panelId + '-heading'} className="font-semibold text-ink">
+      <h3 ref={heading} tabIndex={-1} id={panelId + '-heading'} className="scroll-mt-32 sm:scroll-mt-24 font-semibold text-ink">
         {proposal ? text.title : text.help}
       </h3>
       <p role="status" className={view.kind === 'working' || view.kind === 'empty' || (work && proposal) ? undefined : 'sr-only'}>{status}</p>
       {issue && <p role="alert">{text.issues[issue]}</p>}
       {partial && <p>{text.partial}</p>}
-      {view.kind === 'disclose' && <p>{text.disclosure}</p>}
+      {view.kind === 'disclose' && (
+        <div>
+          <p>{text.disclosure}</p>
+          <a href="/privacy" target="_blank" rel="noopener noreferrer"
+            className={`${quiet} mt-1 -ms-2 underline underline-offset-4`}>{text.privacyNewTab}</a>
+        </div>
+      )}
       {proposal && (
         <>
           {proposal.result.observation && <p dir="auto">{proposal.result.observation}</p>}

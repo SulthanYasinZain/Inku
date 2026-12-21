@@ -622,6 +622,38 @@
     margin-top: 1.75rem;
   }
 
+  .landing-access .landing-sign-in {
+    min-height: 0;
+    margin-top: 0;
+    margin-bottom: 0.75rem;
+  }
+
+  .landing-access {
+    margin-top: 1.75rem;
+  }
+
+  .landing-privacy-note {
+    color: var(--color-secondary-ink);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+
+  .landing-public-link {
+    display: inline-flex;
+    min-width: var(--spacing-tap);
+    min-height: var(--spacing-tap);
+    align-items: center;
+    justify-content: center;
+    color: var(--color-secondary-ink);
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+
+  .landing-public-link:hover {
+    color: var(--color-ink);
+  }
+
   .landing-motion {
     position: absolute;
     inset: auto max(1.25rem, calc((100% - 72rem) / 2)) 0 auto;
@@ -657,18 +689,6 @@
     aspect-ratio: 16 / 10;
     border: 1px solid var(--color-hairline);
     background: var(--color-surface);
-    text-align: center;
-  }
-
-  .landing-preview figcaption {
-    padding: 1.25rem;
-    color: var(--color-secondary-ink);
-    font-size: var(--text-sm);
-  }
-
-  .landing-preview figcaption p:first-child {
-    margin-bottom: 0.375rem;
-    font-weight: 600;
   }
 
   .landing-preview img {
@@ -692,7 +712,6 @@
     letter-spacing: var(--tracking-heading);
   }
 
-  .landing-development,
   .landing-credit {
     margin-top: 0.5rem;
     color: var(--color-secondary-ink);
@@ -724,12 +743,53 @@
     gap: 0.5rem;
   }
 
-  .landing-footer-controls details {
-    max-width: 16rem;
+  .privacy-home {
+    min-height: var(--spacing-tap);
   }
 
-  .landing-privacy-note {
-    margin-top: 0.375rem;
+  .privacy-home:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .privacy-main {
+    border-top: 1px solid var(--color-hairline);
+    padding-block: clamp(2.25rem, 6vw, 5rem) clamp(3rem, 8vw, 6rem);
+  }
+
+  .privacy-article {
+    max-width: 68ch;
+    margin-inline: auto;
+    line-height: 1.65;
+  }
+
+  .privacy-article h1,
+  .privacy-article h2 {
+    font-family: var(--font-serif);
+    line-height: var(--leading-heading);
+    letter-spacing: var(--tracking-heading);
+  }
+
+  .privacy-article h1 {
+    font-size: clamp(2.5rem, 5vw, 4rem);
+  }
+
+  .privacy-intro p {
+    margin-top: 0.75rem;
+    color: var(--color-secondary-ink);
+    font-size: 1.125rem;
+  }
+
+  .privacy-article section {
+    margin-top: 2rem;
+  }
+
+  .privacy-article h2 {
+    font-size: 1.625rem;
+  }
+
+  .privacy-article section p {
+    margin-top: 0.75rem;
   }
 
   @media (min-width: 48rem) {

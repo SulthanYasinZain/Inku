@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useLayoutEffect, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type MouseEvent, type ReactNode,
 } from 'react'
 import { useEditor } from '@tiptap/react'
@@ -82,6 +82,13 @@ function ChapterEditor({ sync, content, text, locked, continuation, onMeasure }:
   onMeasure: (bytes: number) => void
 }) {
   const [initial] = useState(() => sync?.readContent() ?? content)
+  const editorProps = useMemo(() => ({
+    attributes: {
+      role: 'textbox', 'aria-multiline': 'true', 'aria-labelledby': 'chapter-heading',
+      spellcheck: 'true', 'aria-readonly': String(locked),
+      ...(!locked && { 'aria-placeholder': text.startWriting }),
+    },
+  }), [locked, text.startWriting])
   const editor = useEditor({
     extensions: proseExtensions,
     content: initial.content.length ? initial : DEFAULT_DOC,
@@ -90,15 +97,12 @@ function ChapterEditor({ sync, content, text, locked, continuation, onMeasure }:
       const doc = editor.state.doc
       sync?.edit({ read: () => doc.toJSON() as ProseDocument })
     },
-    editorProps: {
-      attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-labelledby': 'chapter-heading', spellcheck: 'true', 'aria-readonly': String(locked) },
-    },
+    editorProps,
   })
 
   useLayoutEffect(() => {
-    editor?.setEditable(!locked, false)
-    if (editor && !editor.isDestroyed) editor.view.dom.setAttribute('aria-readonly', String(locked))
-  }, [editor, locked])
+    editor?.setOptions({ editable: !locked, editorProps })
+  }, [editor, locked, editorProps])
 
   useEffect(() => {
     if (!editor) return
@@ -319,7 +323,10 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       const chapters = story.volumes.flatMap((volume) => volume.chapters)
       const requested = new URLSearchParams(window.location.search).get('chapter')
       const id = chapters.find((chapter) => chapter.id === requested)?.id ?? chapters[0]?.id
-      if (id) await openChapter(id, abort.signal)
+      if (!id) return
+      // Let Strict Mode clean up its first effect before queuing a noncancelable lock request.
+      await Promise.resolve()
+      if (!abort.signal.aborted) await openChapter(id, abort.signal)
     }
     void initialLoad().finally(() => {
       if (!abort.signal.aborted) changeActivity(undefined)
@@ -619,7 +626,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
           <>
             <p role="alert" className={`mt-2 ${detailClass}`}>{text.sessionKeepTab}</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <a href="/" target="_blank" rel="noopener" className={buttonClass}>{text.signInTab}</a>
+              <a href="/" target="_blank" rel="noopener noreferrer" className={buttonClass}>{text.signInTab}</a>
               <button type="button" className={quietText} onClick={recheckSession}>{library.retry}</button>
             </div>
           </>
@@ -796,7 +803,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
               onClick={downloadVisibleChapter}>{exportText.chapter}</button>
           )}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <button type="button" className={quietText} disabled={busy} onClick={() => setDialog(undefined)}>
+            <button data-initial-focus type="button" className={quietText} disabled={busy} onClick={() => setDialog(undefined)}>
               {library.cancel}
             </button>
             {!offlineAppend && (dirty || dialog.intent.kind === 'reload') && (

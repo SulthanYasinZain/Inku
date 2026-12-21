@@ -124,8 +124,9 @@ export function StoryDialog({ story, text, language, userId, onUnauthorized, onD
               className="mt-2 min-h-tap w-full rounded-md border border-muted bg-surface px-3"
               value={title}
               readOnly={busy}
+              dir="auto"
               aria-invalid={error === 'validation' || undefined}
-              aria-describedby={error ? 'story-action-error' : undefined}
+              aria-describedby={error === 'validation' ? 'story-action-error' : undefined}
               onChange={(event) => { setTitle(event.target.value); setError(undefined) }}
             />
           </div>
@@ -157,6 +158,8 @@ export function StoryDialog({ story, text, language, userId, onUnauthorized, onD
             : { actions: text.unavailable, rename: text.renameError, cover: text.coverError, delete: text.deleteError,
               export: exportText.failed }[action]}
         </p>}
+        <p role="status" className="sr-only">{busy && (action === 'rename' ? text.savingName
+          : action === 'cover' ? text.savingCover : text.deleting)}</p>
         {action !== 'export' && <div className="mt-6 flex flex-wrap justify-end gap-2">
           <button
             ref={action === 'delete' ? (element) => { initialFocus.current = element } : undefined}
