@@ -1,8 +1,8 @@
 # Inku
 
-An AI writing companion that remembers your story.
+An Indonesian- and English-language fiction editor with optional AI assistance grounded in selected passages from your saved draft.
 
-[Product requirements](docs/PRD.md) · [Technical design](docs/TECHNICAL_DESIGN.md)
+[Case study](docs/CASE_STUDY.md) · [Evaluation](docs/EVALUATION.md) · [Product requirements](docs/PRD.md) · [Technical design](docs/TECHNICAL_DESIGN.md)
 
 ## Quickstart
 
