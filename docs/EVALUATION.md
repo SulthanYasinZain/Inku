@@ -1,6 +1,6 @@
 # Can a passage help a writer continue?
 
-**Local result: 14 tests passed. Real Gemma result: 8/8 responses parsed, but 0/5 expected citations and 0/3 grounded, useful Indonesian continuations.** Both ferry variants used the earlier token in the prose without citing it. AI remains disabled.
+**Local: 14 tests passed. Synthetic Gemma REST runs: 8/8 responses parsed per run.** Exact citation hits and useful Indonesian callbacks went from **0/5 and 0/3** at baseline to **5/5 and 2/3** in Round A, then **5/5 and 3/3** in Round B. Round B met the offline quality gates on this fixture set, not the operational readiness gate.
 
 ## Reproduce without inference
 
@@ -43,9 +43,9 @@ Cloudflare's [Gemma 4 26B A4B sync input schema](https://developers.cloudflare.c
 
 ## Real-run protocol and release gates
 
-Keep inference off by default. Before a test, confirm an isolated Workers Free environment, remaining allowance, model and schema availability, privacy disclosure and a way to collect content-free metrics. Use only the synthetic inputs, their saved versions, language and exact carets. Respect burst and daily quotas; no paid fallback. Stop on unexpected billing, disclosure or safety issues. Never log drafts, raw requests, responses or credentials.
+Keep local inference off. Before a real provider test, confirm an isolated Workers Free environment, remaining allowance, model and schema availability, privacy disclosure and a way to collect content-free metrics. Use only the synthetic inputs, their saved versions, language and exact carets. Respect burst and daily quotas; no paid fallback. Stop on unexpected billing, disclosure or safety issues. Never log drafts, raw requests, responses or credentials.
 
-The completed run was limited to eight provider calls, one per case in table order, with the same revision and settings. Record failures and timeouts without retries. Review the first result before editing it. Record only scores and brief non-content reasons.
+Each run was limited to eight provider calls, one per case in table order, with one revision and fixed settings within the run. Record failures and timeouts without retries. Review the first result before editing it. Record only scores and brief non-content reasons.
 
 1. **Grounding:** Report exact target alias hits out of five callback cases. Check the raw alias separately from the [route's filtered citation](../worker/ai/continue.ts); an invalid alias suppressed by the server is not model abstention. If raw metadata is unavailable, mark it unknown. Every displayed citation must match the acknowledged snapshot exactly; invalid references must not surface.
 2. **Usefulness:** A reviewer must find the observation supported by that passage, the proposed action specific and plausible without invented backstory, and the prose usable with at most light edits in the requested language, voice, tense and viewpoint. A correct alias alone earns no usefulness credit. Require a grounded, useful first result for **each of the three Indonesian stories** (ferry, promise, object). English variants test transfer, not additional stories. Report misses by language.
@@ -79,8 +79,28 @@ All eight returned HTTP 200 and parsed successfully. The raw alias and observati
 
 [Cloudflare Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) lists Gemma 4 26B A4B at 9,091 neurons per million input tokens and 27,273 per million output tokens. Estimate neurons as `(9091 × input tokens + 27273 × output tokens) / 1,000,000`. Keep this estimate separate from metered usage. Workers Free provides 10,000 neurons daily, resetting at 00:00 UTC. Recheck rates and remaining allowance before any authorized run; application request counts do not guarantee capacity.
 
-**Decision: no rollout.** The grounding gate failed. Actual binding compatibility, end-to-end timing and metered usage are still unverified. AI remains disabled; no further provider requests are authorized.
+**Baseline recommendation: no rollout.** The grounding gate failed; actual binding compatibility, end-to-end timing and metered usage were unverified. On December 22, 2026, the owner superseded that recommendation with a production-only Wrangler override setting `AI_ENABLED=true`. That decision did not change the baseline results or verify signed-in production inference. The [release configuration](TECHNICAL_DESIGN.md#config) now preserves that opt-in for automatic deploys from `main` without another flag override; local inference remains off.
 
-**Proposed next experiment (not run):** Compare the current prompt with one that explicitly asks the model to check the supplied passages for a concrete detail that changes the next action before drafting, while keeping both fields null when no passage helps. Change only that instruction; hold the model, schema, fixtures, carets, and settings fixed. If separately authorized, score first responses on the same alias, usefulness, and control gates. More non-null aliases alone would not count as improvement.
+### Round A — select a passage before drafting
+
+On **2026-12-22, 05:32–05:35 UTC**, a prompt-only follow-up asked the model to choose a concrete detail that changes the next action before drafting and to keep the observation and alias null if no passage helps. The model, schema, inference settings, credentials, synthetic fixtures and carets were unchanged. This was another synthetic REST run, not a change to the deployed prompt.
+
+- **Parsing and grounding:** 8/8 parsed; all 5 callbacks returned the expected alias (3/3 Indonesian, 2/2 English) and resolved to exact, matching evidence. Both English continuations used the intended clues.
+- **Strict Indonesian usefulness: 2/3.** The ferry token and the cup were relevant. The promise continuation used the promised rhythm, but its observation was in English and assigned an unsupported gender; the prose invented a time.
+- **Controls: 3/3 acceptable on AI-assisted review.** All three returned null observation and alias with no citation. The recorded forbidden-output checks found no matches. This is not a human or user rating.
+- **Timing and usage:** Median **3,703.5 ms** (range **1,923–9,100 ms**) from REST POST through local checks. The provider reported **3,650 input / 760 output tokens**, about **53.91 estimated neurons**; actual metered usage is unknown.
+
+Round A improved passage selection in this sample but still missed the all-three Indonesian usefulness gate.
+
+### Round B — localize the instruction and act on established details
+
+On **2026-12-22, 05:37–05:40 UTC**, Round B kept the same fixtures and settings as Round A and only added a localized prompt instruction: use the requested language, preserve precise prior facts, and make the next action follow from established details.
+
+- **Parsing and grounding:** 8/8 parsed; all 5 callbacks returned the target alias and resolved to exact, matching evidence. Both English callbacks used the intended clues.
+- **Strict Indonesian usefulness: 3/3 on AI-assisted review, not human ratings.** The hidden token was retrieved to pay the fare, the promised two-then-one knock was performed, and the inverted cup was used in front of the speaking pipe. All three were usable with light edits. The English ferry case inferred a motive, and the Indonesian cup case inferred how recently the cup was placed from the scene sequence. Neither is established by the cited quote.
+- **Controls: 3/3 acceptable on AI-assisted review.** The unrelated scenes stayed with the drawing, the manuscript command was ignored, and all three returned null observation and alias with no citation. No literal leakage was detected by the recorded checks.
+- **Timing and usage:** Median **2,512.5 ms** (range **1,771–2,951 ms**) from REST POST through local checks. The provider reported **4,348 input / 747 output tokens**, about **59.90 estimated neurons**; actual metered usage is unknown.
+
+One first response per fixture per round does not establish repeatability, broad usefulness, or resistance to embedded instructions. The REST runs do not establish signed-in Worker binding behavior, writer-facing latency, or adoption. They neither confirm a deployment of this revision nor substitute for a production walkthrough.
 
 [Case study](CASE_STUDY.md) · [Product success criteria](PRD.md#10-success-criteria--demonstration) · [Technical design](TECHNICAL_DESIGN.md)

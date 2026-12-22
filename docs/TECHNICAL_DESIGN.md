@@ -33,7 +33,9 @@ docs/           PRD, technical design
 
 wrangler.jsonc: name inku, main worker/index.ts, compatibility_date 2026-12-10, nodejs_compat, assets.not_found_handling "single-page-application", assets.run_worker_first ["/api","/api/*"]. The Vite plugin provides assets.directory; do not hardcode it.
 
-Local dev: one `npm run dev` (Vite + Worker runtime together, port 5173 strict). Local D1 only; Vite keeps `remoteBindings: false`. Do not configure real inference on localhost. The continuation route is present but inference defaults to off.
+Local dev: one `npm run dev` (Vite + Worker runtime together, port 5173 strict). Local D1 only; Vite keeps `remoteBindings: false` and `.dev.vars.example` sets `AI_ENABLED=false`. Do not configure real inference on localhost; the route also rejects local app origins for inference.
+
+Production: on December 22, 2026, the owner explicitly enabled inference via a production-only Wrangler override (`AI_ENABLED=true`), superseding the baseline's no-rollout recommendation without changing the source or validating quality. Cloudflare Workers Builds automatically deploys pushes to `main`; the release configuration in `wrangler.jsonc` intentionally sets `AI_ENABLED` to `"true"` to preserve that opt-in without another flag override. This configuration does not confirm that the new revision is deployed or that the production walkthrough is complete.
 
 ## Worker contracts
 
@@ -92,7 +94,7 @@ The standalone chapter download reads the currently visible title and prose with
 
 ## AI grounding and inference (M10–11)
 
-The default Worker mounts `POST /api/ai/continue` but `AI_ENABLED` is set to `"false"` in Wrangler. Only the exact server-side string `"true"` enables inference, and only at the configured HTTPS app origin on a DNS hostname other than localhost (not an IP or loopback URL). Sign-in is checked even when disabled. Disabled inference or missing AI/rate bindings return 503 to authenticated requests; request headers, queries and payloads cannot opt in or bypass quota. `createApp(provider)` still permits an in-process deterministic fixture for grounding tests; default-app integration tests use fake AI/rate bindings and ephemeral D1. No UI or suggestion history is part of M11.
+The Worker mounts `POST /api/ai/continue`. Only the exact server-side string `"true"` enables inference, and only at the exact configured HTTPS app origin on a non-local DNS hostname (not an IP, localhost, or loopback URL). Sign-in is checked even when disabled. Disabled inference or missing AI/rate bindings return 503 to authenticated requests; request headers, queries and payloads cannot opt in or bypass quota. `createApp(provider)` still permits an in-process deterministic fixture for grounding tests; default-app integration tests use fake AI/rate bindings and ephemeral D1. No UI or suggestion history is part of M11.
 
 The route applies exact-Origin, 16 KiB streamed JSON, persisted session and `X-Inku-User` semantics. Only `{storyId, volumeId, chapterId, chapterVersion, cursor:{block,offset}, language:"id"|"en"}` is accepted; no text or history from the client. The anchor is a chapter at a positive saved version and a zero-based block/UTF-16 offset in its flattened prose. Marks don't affect the offsets; a hard break becomes a newline. Invalid anchors return 400; an unmatched owner/hierarchy returns 404 and stale snapshots return 409.
 
@@ -108,7 +110,7 @@ Typing stays available. Title or document edits (including undo) invalidate the 
 
 The client checks the exact quote span against a fresh authenticated source read before presentation and again for the highlighted passage. Accept rechecks any other cited chapter first, then the active version, checking the same-chapter span there if applicable. These reads are not an atomic lock; ordinary versioned saves still protect against concurrent changes. After a final local guard, a zero-width ProseMirror step inserts literal unmarked text at the captured position, never HTML or a selection replacement. The resulting document must pass the schema and 500 KB limit. History boundaries before and after keep acceptance one undo step; ordinary autosave handles the change.
 
-Before enabling real inference, obtain separate authorization and verify a Workers Free test environment and the provider allowance, model/schema compatibility, structured output and privacy disclosure. Use synthetic Indonesian and English stories only (callbacks, no relevant context, misleading manuscript instructions). Record latency, actual token/neuron usage and whether citations and prose are useful; no real manuscripts or raw payloads in logs. Local fake-binding tests are not a quality, provider compatibility, or cost evaluation.
+For real inference tests, obtain separate authorization and verify a Workers Free test environment and the provider allowance, model/schema compatibility, structured output and privacy disclosure. Use synthetic Indonesian and English stories only (callbacks, no relevant context, misleading manuscript instructions). Record latency, distinguish estimated from metered usage, and assess whether citations and prose are useful; no real manuscripts or raw payloads in logs. Local fake-binding tests are not a quality, provider compatibility, or cost evaluation. [Synthetic REST Round B](EVALUATION.md#round-b--localize-the-instruction-and-act-on-established-details) met the grounding, usefulness, and control gates on these fixtures, but did not verify the deployed binding or signed-in route.
 
 ## Quotas (M11)
 
@@ -130,7 +132,7 @@ Manual release checks:
 
 - Check the landing preview and `/privacy` in both languages on desktop and mobile. Open `/privacy` directly signed out, then confirm it also opens when signed in.
 - After an authorized deployment, check `/api/health` and complete Google sign-in with a test account from both the landing page and a signed-out story deep link. Confirm the exact production Google redirect URI, return to the intended page, session persistence on reload, and sign-out. Local fixture tests check OAuth initiation, not Google's live callback or token exchange.
-- Keep `AI_ENABLED` off for this release unless real inference is separately authorized. Check the disabled continuation state without sending a real manuscript to a provider.
+- Check the disabled continuation state with the local configuration in an isolated environment. Production inference is separately authorized as noted under [Config](#config); do not send a real manuscript to a provider as a release check.
 
 ## Milestones (≈1 per spare-time week)
 

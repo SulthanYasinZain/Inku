@@ -935,7 +935,7 @@ describe('continuation', integration, () => {
       await env.DB.prepare('DELETE FROM ai_usage_daily').run()
     })
 
-    it('fails closed for disabled/missing config, unavailable bindings, and local origins', async () => {
+    it('fails closed for disabled/missing config, unavailable bindings, and local or mismatched request origins', async () => {
       const { bindings, run, limit } = config()
       const f = await anchored(bindings)
       for (const overrides of [
@@ -950,6 +950,10 @@ describe('continuation', integration, () => {
       const secureLoopback = { ...bindings, BETTER_AUTH_URL: 'https://localhost:5173' }
       const loopback = await anchored(secureLoopback)
       await expectError(await request(secureLoopback, loopback), 503, 'DEPENDENCY_UNAVAILABLE')
+      await expectError(await app.request('https://other.example.test/api/ai/continue', {
+        method: 'POST', headers: { origin: testOrigin, cookie: f.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify(f.body),
+      }, bindings), 503, 'DEPENDENCY_UNAVAILABLE')
       expect(limit).not.toHaveBeenCalled()
       expect(run).not.toHaveBeenCalled()
       expect(await usage()).toEqual({})

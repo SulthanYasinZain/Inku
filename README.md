@@ -15,7 +15,10 @@ npm run dev
 Use Node 26 and open <http://localhost:5173>. Before starting the dev server, copy
 `.dev.vars.example` to `.dev.vars` and set `BETTER_AUTH_SECRET` to a fresh random
 value (generate one with `npx auth secret`). Never commit `.dev.vars`. Keep the
-local `BETTER_AUTH_URL` at `http://localhost:5173`. Set `BETTER_AUTH_API_KEY` to
+local `BETTER_AUTH_URL` at `http://localhost:5173` and `AI_ENABLED=false`. Vite
+does not connect to remote bindings, and the Worker blocks inference on localhost
+even if the flag is `true`: the request must match the configured non-loopback
+HTTPS origin exactly. Set `BETTER_AUTH_API_KEY` to
 enable the Better Auth dashboard, or leave it blank to run without the dashboard.
 Leave the Google credentials blank to run locally with sign-in disabled.
 
@@ -39,6 +42,13 @@ Apply schema changes explicitly with `npm run db:migrate:remote`, then use
 `npm run deploy`. `wrangler.jsonc` sets the production `BETTER_AUTH_URL`, which
 the Worker uses for Google callbacks and secure cookies; `.dev.vars` overrides
 it for local development only.
+
+Production opts in to inference with `AI_ENABLED` set to `"true"` in
+`wrangler.jsonc`, so Cloudflare Workers Builds auto-deploys from `main` keep it
+enabled. To disable inference on a manual deploy, use
+`npm run deploy -- --var AI_ENABLED:false`. That override affects only that
+deploy; set `AI_ENABLED` to `"false"` in the production config for a lasting
+rollback so a later auto-deploy does not turn inference back on.
 
 After deploying, check that `/api/auth/ok` returns `200` and that
 `/api/auth-config` returns `{"googleConfigured":true}`. These checks confirm

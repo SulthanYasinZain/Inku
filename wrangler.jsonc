@@ -18,8 +18,9 @@
   "vars": {
     // Local development overrides this binding in .dev.vars.
     "BETTER_AUTH_URL": "https://inku.mavetro.tech",
-    // Inference is off until explicitly authorized and enabled server-side.
-    "AI_ENABLED": "false"
+    // Inference is enabled for production only. The Worker requires the request to
+    // match BETTER_AUTH_URL exactly by origin and rejects local/loopback origins.
+    "AI_ENABLED": "true"
   },
   "ai": { "binding": "AI" },
   "ratelimits": [
