@@ -138,6 +138,23 @@ Manual release checks:
 
 1 scaffold+deploy; 2 D1+Google auth; 3 private library; 4 volumes/chapters navigation; 5 Tiptap editor; 6 autosave; 7 IndexedDB recovery; 8 conflicts+Web Locks; 9 export+size limits; 10 AI context engine (fixture); 11 real inference+quotas; 12 hero workflow; 13 bilingual release; 14 dogfooding+case study.
 
+### V2 kickoff: manual story decks (M15–18)
+
+Local implementation only; not deployed. Before rolling out the code, apply `migrations/0004_story_decks.sql` to the target D1 database with separate authorization. Apply it **before merging to main**, which auto-deploys the code.
+
+- **M15 — Deck foundation.** D1 `deck_entries` stores story-level entries with a kind, name, summary, and kind-specific text fields. `deck_links` stores labeled, directed relationships between stable entry IDs in the same story. Deleting a story cascades to its entries and links; deleting an entry removes its incoming and outgoing links.
+- **M16 — Characters.** Aliases, appearance, personality, motivations, and relationships.
+- **M17 — Items.** Properties, ownership, and significance.
+- **M18 — Locations.** Description and connections.
+
+The owner-scoped JSON API uses versioned entry CRUD. At `/api/stories/:storyId/deck`, `GET ?kind=...&after=<optional UUID>` lists 24 entries per page and `POST` creates an entry. Use `GET`, `PUT`, or `DELETE` at `/:entryId`; use `GET` or `POST` at `/:entryId/links` and `DELETE` at `/:entryId/links/:linkId` (all relative to the deck path).
+
+Decks are manual: manuscript export and AI input do not read deck data. Chapter passage references via `deck_mentions`, automatic extraction, summaries, and vectorization are not included.
+
+### Proposed V2 milestones (M19–32)
+
+19 manual chapter passage linking via `deck_mentions`; 20 extraction; 21 approval and deduplication; 22 chapter summaries; 23 volume summaries; 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
+
 ## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.

@@ -11,8 +11,6 @@ import {
 import type { Language } from '../i18n'
 import { detailClass } from '../ui'
 
-export const visibleDeckKinds: readonly DeckKind[] = ['character', 'item']
-
 export const deckKinds = {
   id: {
     character: { plural: 'Tokoh', singular: 'Tokoh', add: 'Tambah tokoh', empty: 'Belum ada tokoh.' },
@@ -42,6 +40,8 @@ const profileCopy = {
       properties: ['Ciri dan fungsi', 'Seperti apa bendanya, dan apa kegunaannya?'],
       ownership: ['Kepemilikan', 'Siapa yang memiliki atau membawa benda ini?'],
       significance: ['Makna', 'Mengapa benda ini penting dalam cerita?'],
+      description: ['Deskripsi', 'Seperti apa suasana di tempat ini?'],
+      connections: ['Tempat dan peristiwa terkait', 'Misalnya, rute menuju lokasi ini atau kejadian yang mengubahnya.'],
     },
   },
   en: {
@@ -59,6 +59,8 @@ const profileCopy = {
       properties: ['Properties', 'What is it like, and what can it do?'],
       ownership: ['Ownership', 'Who owns or carries this item?'],
       significance: ['Significance', 'Why does this item matter to the story?'],
+      description: ['Description', 'What does it feel like to be here?'],
+      connections: ['Related places and events', 'For example, a route here or a turning point in its history.'],
     },
   },
 } satisfies Record<Language, {
@@ -67,7 +69,7 @@ const profileCopy = {
   details: string
   required: string
   tooLong: (limit: number) => string
-  fields: Partial<Record<DeckField, [label: string, hint: string]>>
+  fields: Record<DeckField, [label: string, hint: string]>
 }>
 
 function ProfileField({ language, label, value, limit, onChange, disabled, hint, required = false }: {
@@ -118,7 +120,6 @@ export function DeckProfile({ language, value, onChange, disabled }: {
   disabled: boolean
 }) {
   const text = profileCopy[language]
-  const fields: Partial<Record<DeckField, [label: string, hint: string]>> = text.fields
   return (
     <div className="grid min-w-0 gap-6">
       <div className="grid min-w-0 gap-4">
@@ -131,9 +132,7 @@ export function DeckProfile({ language, value, onChange, disabled }: {
         <legend className="mb-3 text-sm font-semibold text-secondary-ink">{text.details}</legend>
         <div className="grid min-w-0 gap-4 border-t border-hairline pt-4">
           {DECK_FIELDS[value.kind].map((field) => {
-            const copy = fields[field]
-            if (!copy) return null
-            const [label, hint] = copy
+            const [label, hint] = text.fields[field]
             return (
               <ProfileField key={field} language={language} label={label} hint={hint}
                 value={value.details[field] ?? ''} limit={DECK_DETAIL_LIMIT} disabled={disabled}

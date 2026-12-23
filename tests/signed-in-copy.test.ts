@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { STORY_COVER_COLORS } from '../shared/contracts'
 import { DECK_DETAIL_LIMIT, DECK_FIELDS, DECK_KINDS, DECK_NAME_LIMIT, DECK_SUMMARY_LIMIT } from '../shared/decks'
-import { DeckProfile, deckKinds, visibleDeckKinds } from '../src/decks/DeckProfile'
+import { DeckProfile, deckKinds } from '../src/decks/DeckProfile'
 import { continuationCopy } from '../src/editor/continuationCopy'
 import { editorCopy } from '../src/editor/copy'
 import { exportCopy } from '../src/editor/ExportActions'
@@ -66,22 +66,23 @@ describe('deck profile copy and fields', () => {
       common: ['Nama', 'Ringkasan (opsional)'],
       character: ['Nama lain', 'Penampilan', 'Kepribadian', 'Motivasi', 'Hubungan'],
       item: ['Ciri dan fungsi', 'Kepemilikan', 'Makna'],
+      location: ['Deskripsi', 'Tempat dan peristiwa terkait'],
     },
     en: {
       common: ['Name', 'Summary (optional)'],
       character: ['Other names', 'Appearance', 'Personality', 'Motivations', 'Relationships'],
       item: ['Properties', 'Ownership', 'Significance'],
+      location: ['Description', 'Related places and events'],
     },
   }
 
   it.each(languages)('renders only the matching labeled fields and preserves values in %s', (language) => {
-    const kinds = ['character', 'item'] as const
-    expect(visibleDeckKinds).toEqual(kinds)
+    expect(Object.keys(deckKinds[language]).sort()).toEqual([...DECK_KINDS].sort())
     const details = Object.fromEntries(DECK_KINDS.flatMap((kind) =>
       DECK_FIELDS[kind].map((field) => [field, `Saved ${field}`] as const),
     ))
 
-    for (const kind of kinds) {
+    for (const kind of DECK_KINDS) {
       for (const key of ['singular', 'plural', 'add', 'empty'] as const) {
         expect(deckKinds[language][kind][key].trim()).not.toBe('')
       }
@@ -110,24 +111,24 @@ describe('deck profile copy and fields', () => {
     const render = (extra: number) => {
       const name = '🌙'.repeat(DECK_NAME_LIMIT + extra)
       const summary = 's'.repeat(DECK_SUMMARY_LIMIT + extra)
-      const properties = 'd'.repeat(DECK_DETAIL_LIMIT + extra)
+      const description = 'd'.repeat(DECK_DETAIL_LIMIT + extra)
       const markup = renderToStaticMarkup(createElement(DeckProfile, {
         language,
-        value: { kind: 'item', name, summary, details: { properties } },
+        value: { kind: 'location', name, summary, details: { description } },
         onChange: () => {},
         disabled: false,
       }))
-      return { markup, name, summary, properties }
+      return { markup, name, summary, description }
     }
 
     expect(render(0).markup).not.toContain('aria-invalid')
-    const { markup, name, summary, properties } = render(1)
+    const { markup, name, summary, description } = render(1)
     expect(markup.match(/aria-invalid="true"/g)).toHaveLength(3)
     for (const limit of [DECK_NAME_LIMIT, DECK_SUMMARY_LIMIT, DECK_DETAIL_LIMIT]) {
       expect(markup).toContain(language === 'en' ? `Use no more than ${limit} characters.` : `Gunakan paling banyak ${limit} karakter.`)
     }
     expect(markup).toContain(`value="${name}"`)
     expect(markup).toContain(`>${summary}</textarea>`)
-    expect(markup).toContain(`>${properties}</textarea>`)
+    expect(markup).toContain(`>${description}</textarea>`)
   })
 })

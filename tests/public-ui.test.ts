@@ -49,7 +49,7 @@ describe('public privacy route', () => {
 
   it.each([
     ['en', [
-      'character and item notes you create and any relationships you add between them in Cloudflare D1',
+      'character, item, and location notes you create and any relationships you add between them in Cloudflare D1',
       'doesn’t send story notes or their relationships as AI input',
       'If you write any of that material into your manuscript, it may be included in an excerpt.',
       'The manuscript export doesn’t include separate story notes or their relationships.',
@@ -57,7 +57,7 @@ describe('public privacy route', () => {
       'Deleting an individual note also removes the relationships connected to it.',
     ]],
     ['id', [
-      'catatan tokoh dan benda yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1',
+      'catatan tokoh, benda, dan lokasi yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1',
       'tidak mengirim catatan cerita atau hubungan antarcatatan sebagai masukan AI',
       'Jika kamu memasukkan isinya ke naskah, isi tersebut bisa ikut terkirim sebagai bagian dari cuplikan.',
       'Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',

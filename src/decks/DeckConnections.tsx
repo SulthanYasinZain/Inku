@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { DECK_LINK_LIMIT, type DeckEntry, type DeckKind, type DeckLink, type DeckPage } from '../../shared/decks'
+import { DECK_KINDS, DECK_LINK_LIMIT, type DeckEntry, type DeckKind, type DeckLink, type DeckPage } from '../../shared/decks'
 import type { Language } from '../i18n'
 import { storiesApi, StoryApiError, type requestStoryApi } from '../library/api'
 import { buttonClass, detailClass, quietClass } from '../ui'
-import { deckKinds, visibleDeckKinds } from './DeckProfile'
+import { deckKinds } from './DeckProfile'
 
 type Request = <T>(path: string, options?: Parameters<typeof requestStoryApi>[2]) => Promise<T>
 
@@ -125,7 +125,6 @@ export function DeckConnections({ language, storyId, entry, request, onOpen, ope
   // Keep loaded pages and the in-progress draft when the disclosure is folded.
   const links = usePages<DeckLink, 'links'>(expanded ? linkPath : null, 'links', request)
   const targets = usePages<DeckPage['entries'][number], 'entries'>(expanded ? `${deckPath}?kind=${kind}` : null, 'entries', request)
-  const visibleLinks = links.rows.filter((link) => visibleDeckKinds.includes(link.otherKind))
   const choices = targets.rows.filter((target) => target.id !== entry.id && target.kind === kind)
   const selected = choices.some((target) => target.id === targetId)
 
@@ -202,8 +201,8 @@ export function DeckConnections({ language, storyId, entry, request, onOpen, ope
       <div className="grid min-w-0 gap-4 pb-2">
         <p className={detailClass}>{text.independent}</p>
         <div>
-          {visibleLinks.length > 0 && <ul className="divide-y divide-hairline">
-            {visibleLinks.map((link) => {
+          {links.rows.length > 0 && <ul className="divide-y divide-hairline">
+            {links.rows.map((link) => {
               const outgoing = link.sourceId === entry.id
               return <li key={link.id} className="py-2">
                 <div className="flex flex-wrap items-start justify-between gap-x-2">
@@ -241,7 +240,7 @@ export function DeckConnections({ language, storyId, entry, request, onOpen, ope
               </li>
             })}
           </ul>}
-          {links.state === 'ready' && visibleLinks.length === 0 && <p className={detailClass}>{text.empty}</p>}
+          {links.state === 'ready' && links.rows.length === 0 && <p className={detailClass}>{text.empty}</p>}
           {links.state === 'loading' && <p role="status" className={detailClass}>{text.loading}</p>}
           {links.state === 'error' && <p role="alert" className={detailClass}>{text.linkFailed}</p>}
           {(links.next || links.state === 'error') && <button type="button" className={quiet}
@@ -266,7 +265,7 @@ export function DeckConnections({ language, storyId, entry, request, onOpen, ope
                   setTargetId('')
                   if (error !== 'removeFailed') setError(null)
                 }}>
-                {visibleDeckKinds.map((value) => <option key={value} value={value}>{kinds[value].singular}</option>)}
+                {DECK_KINDS.map((value) => <option key={value} value={value}>{kinds[value].singular}</option>)}
               </select>
             </label>
             <label className="grid min-w-0 gap-1 font-medium">

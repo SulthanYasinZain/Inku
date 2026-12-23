@@ -18,7 +18,7 @@ const copy = {
         heading: 'Naskah di cloud',
         paragraphs: [
           'Inku menyimpan cerita pribadi, volume, judul dan isi bab terakhir yang tersinkron, nomor versi bab, serta penghitung penggunaan bantuan AI di Cloudflare D1. Akunmu diperlukan untuk membuka naskah. Naskah tidak dienkripsi secara end-to-end: server Inku dapat membacanya untuk menyediakan layanan.',
-          'Inku juga menyimpan catatan tokoh dan benda yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1.',
+          'Inku juga menyimpan catatan tokoh, benda, dan lokasi yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1.',
         ],
       },
       {
@@ -60,7 +60,7 @@ const copy = {
         heading: 'Manuscripts in the cloud',
         paragraphs: [
           'Inku stores your private stories, volumes, the latest synced chapter titles and text, chapter version numbers, and AI usage counts in Cloudflare D1. You need your account to open your manuscript. Manuscripts aren’t end-to-end encrypted: Inku’s server can read them to provide the service.',
-          'Inku also stores the character and item notes you create and any relationships you add between them in Cloudflare D1.',
+          'Inku also stores the character, item, and location notes you create and any relationships you add between them in Cloudflare D1.',
         ],
       },
       {

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { parseDeckDraft, type DeckDraft, type DeckEntry, type DeckKind, type DeckPage } from '../../shared/decks'
+import { DECK_KINDS, parseDeckDraft, type DeckDraft, type DeckEntry, type DeckKind, type DeckPage } from '../../shared/decks'
 import type { Language } from '../i18n'
 import { storiesApi, StoryApiError, type requestStoryApi } from '../library/api'
 import { DeckConnections } from './DeckConnections'
-import { DeckProfile, deckKinds, visibleDeckKinds } from './DeckProfile'
+import { DeckProfile, deckKinds } from './DeckProfile'
 import './deck.css'
 
 type RequestOptions = Parameters<typeof requestStoryApi>[2]
@@ -374,7 +374,7 @@ export function DeckDialog({ language, storyId, request, trigger, onClose, onAcc
         ) : (
           <>
             <div className="deck-kinds" role="group" aria-label={text.types}>
-              {visibleDeckKinds.map((value) => (
+              {DECK_KINDS.map((value) => (
                 <button type="button" className="deck-button" key={value} aria-pressed={kind === value}
                   disabled={locked} onClick={() => {
                     if (value !== kind) { setNotice(undefined); setKind(value); load(value) }
