@@ -11,7 +11,7 @@ import {
 import type { Language } from '../i18n'
 import { detailClass } from '../ui'
 
-export const visibleDeckKinds: readonly DeckKind[] = ['character']
+export const visibleDeckKinds: readonly DeckKind[] = ['character', 'item']
 
 export const deckKinds = {
   id: {
@@ -39,6 +39,9 @@ const profileCopy = {
       personality: ['Kepribadian', 'Sifat dan kebiasaan yang menonjol.'],
       motivations: ['Motivasi', 'Apa yang diinginkan tokoh ini, dan mengapa?'],
       relationships: ['Hubungan', 'Siapa yang dekat dengan tokoh ini atau menjadi lawannya?'],
+      properties: ['Ciri dan fungsi', 'Seperti apa bendanya, dan apa kegunaannya?'],
+      ownership: ['Kepemilikan', 'Siapa yang memiliki atau membawa benda ini?'],
+      significance: ['Makna', 'Mengapa benda ini penting dalam cerita?'],
     },
   },
   en: {
@@ -53,6 +56,9 @@ const profileCopy = {
       personality: ['Personality', 'Traits and habits that stand out.'],
       motivations: ['Motivations', 'What does this character want, and why?'],
       relationships: ['Relationships', 'Who is close to this character or stands in their way?'],
+      properties: ['Properties', 'What is it like, and what can it do?'],
+      ownership: ['Ownership', 'Who owns or carries this item?'],
+      significance: ['Significance', 'Why does this item matter to the story?'],
     },
   },
 } satisfies Record<Language, {

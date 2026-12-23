@@ -65,15 +65,17 @@ describe('deck profile copy and fields', () => {
     id: {
       common: ['Nama', 'Ringkasan (opsional)'],
       character: ['Nama lain', 'Penampilan', 'Kepribadian', 'Motivasi', 'Hubungan'],
+      item: ['Ciri dan fungsi', 'Kepemilikan', 'Makna'],
     },
     en: {
       common: ['Name', 'Summary (optional)'],
       character: ['Other names', 'Appearance', 'Personality', 'Motivations', 'Relationships'],
+      item: ['Properties', 'Ownership', 'Significance'],
     },
   }
 
   it.each(languages)('renders only the matching labeled fields and preserves values in %s', (language) => {
-    const kinds = ['character'] as const
+    const kinds = ['character', 'item'] as const
     expect(visibleDeckKinds).toEqual(kinds)
     const details = Object.fromEntries(DECK_KINDS.flatMap((kind) =>
       DECK_FIELDS[kind].map((field) => [field, `Saved ${field}`] as const),
@@ -108,24 +110,24 @@ describe('deck profile copy and fields', () => {
     const render = (extra: number) => {
       const name = '🌙'.repeat(DECK_NAME_LIMIT + extra)
       const summary = 's'.repeat(DECK_SUMMARY_LIMIT + extra)
-      const aliases = 'd'.repeat(DECK_DETAIL_LIMIT + extra)
+      const properties = 'd'.repeat(DECK_DETAIL_LIMIT + extra)
       const markup = renderToStaticMarkup(createElement(DeckProfile, {
         language,
-        value: { kind: 'character', name, summary, details: { aliases } },
+        value: { kind: 'item', name, summary, details: { properties } },
         onChange: () => {},
         disabled: false,
       }))
-      return { markup, name, summary, aliases }
+      return { markup, name, summary, properties }
     }
 
     expect(render(0).markup).not.toContain('aria-invalid')
-    const { markup, name, summary, aliases } = render(1)
+    const { markup, name, summary, properties } = render(1)
     expect(markup.match(/aria-invalid="true"/g)).toHaveLength(3)
     for (const limit of [DECK_NAME_LIMIT, DECK_SUMMARY_LIMIT, DECK_DETAIL_LIMIT]) {
       expect(markup).toContain(language === 'en' ? `Use no more than ${limit} characters.` : `Gunakan paling banyak ${limit} karakter.`)
     }
     expect(markup).toContain(`value="${name}"`)
     expect(markup).toContain(`>${summary}</textarea>`)
-    expect(markup).toContain(`>${aliases}</textarea>`)
+    expect(markup).toContain(`>${properties}</textarea>`)
   })
 })
