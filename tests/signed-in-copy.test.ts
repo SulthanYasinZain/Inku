@@ -1,5 +1,9 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { STORY_COVER_COLORS } from '../shared/contracts'
+import { DECK_DETAIL_LIMIT, DECK_FIELDS, DECK_KINDS, DECK_NAME_LIMIT, DECK_SUMMARY_LIMIT } from '../shared/decks'
+import { DeckProfile, deckKinds, visibleDeckKinds } from '../src/decks/DeckProfile'
 import { continuationCopy } from '../src/editor/continuationCopy'
 import { editorCopy } from '../src/editor/copy'
 import { exportCopy } from '../src/editor/ExportActions'
@@ -39,10 +43,89 @@ describe('signed-in copy', () => {
     }
   })
 
+  it('distinguishes permanent story deletion from manuscript-only export in both locales', () => {
+    expect(libraryCopy.id.atCapacity).toMatch(/\.txt hanya menyimpan naskah yang sudah tersinkron, bukan Katalog cerita/)
+    expect(libraryCopy.en.atCapacity).toMatch(/\.txt export keeps only the synced manuscript, not the Story deck/)
+    expect(libraryCopy.id.deleteWarning).toMatch(/volume, bab, serta entri dan hubungan di Katalog cerita ini akan dihapus permanen/)
+    expect(libraryCopy.en.deleteWarning).toMatch(/permanently deletes the story, including all volumes, chapters, deck entries, and connections/)
+    expect(exportCopy.id.savedNote).toMatch(/\.txt.*hanya berisi naskah.*tanpa catatan atau hubungan di Katalog cerita, draf yang belum tersinkron, atau salinan konflik/)
+    expect(exportCopy.en.savedNote).toMatch(/\.txt.*only the manuscript.*not Story deck notes or relationships, unsynced drafts, or conflict copies/)
+  })
+
   it('names the optional provider processing and the privacy link destination in each locale', () => {
     expect(continuationCopy.id.disclosure).toMatch(/opsional.*kutipan.*tersimpan.*Cloudflare Workers AI/)
     expect(continuationCopy.en.disclosure).toMatch(/optional.*excerpts.*saved story.*Cloudflare Workers AI/)
     expect(continuationCopy.id.privacyNewTab).toBe(`${libraryCopy.id.privacy} (dibuka di tab baru)`)
     expect(continuationCopy.en.privacyNewTab).toBe(`${libraryCopy.en.privacy} (opens in a new tab)`)
+  })
+})
+
+describe('deck profile copy and fields', () => {
+  const labels = {
+    id: {
+      common: ['Nama', 'Ringkasan (opsional)'],
+      character: ['Nama lain', 'Penampilan', 'Kepribadian', 'Motivasi', 'Hubungan'],
+    },
+    en: {
+      common: ['Name', 'Summary (optional)'],
+      character: ['Other names', 'Appearance', 'Personality', 'Motivations', 'Relationships'],
+    },
+  }
+
+  it.each(languages)('renders only the matching labeled fields and preserves values in %s', (language) => {
+    const kinds = ['character'] as const
+    expect(visibleDeckKinds).toEqual(kinds)
+    const details = Object.fromEntries(DECK_KINDS.flatMap((kind) =>
+      DECK_FIELDS[kind].map((field) => [field, `Saved ${field}`] as const),
+    ))
+
+    for (const kind of kinds) {
+      for (const key of ['singular', 'plural', 'add', 'empty'] as const) {
+        expect(deckKinds[language][kind][key].trim()).not.toBe('')
+      }
+      const markup = renderToStaticMarkup(createElement(DeckProfile, {
+        language,
+        value: { kind, name: '<b>Rani & Jo</b>', summary: 'Saved summary', details },
+        onChange: () => {},
+        disabled: false,
+      }))
+      const fields = [...markup.matchAll(/<label for="([^"]+)"[^>]*>([^<]+)<\/label>/g)]
+      const controls = [...markup.matchAll(/<(?:input|textarea) id="([^"]+)"[^>]*>/g)]
+      const ids = [...markup.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1])
+      expect(fields.map((match) => match[2])).toEqual([...labels[language].common, ...labels[language][kind]])
+      expect(controls.map((match) => match[1])).toEqual(fields.map((match) => match[1]))
+      expect(new Set(ids).size).toBe(ids.length)
+
+      expect(controls[0][0]).toContain('value="&lt;b&gt;Rani &amp; Jo&lt;/b&gt;"')
+      expect(markup).not.toContain('<b>')
+      expect(markup).toContain('>Saved summary</textarea>')
+      const savedDetails = [...markup.matchAll(/>(Saved \w+)<\/textarea>/g)].slice(1).map((match) => match[1])
+      expect(savedDetails).toEqual(DECK_FIELDS[kind].map((field) => `Saved ${field}`))
+    }
+  })
+
+  it.each(languages)('reports over-limit Unicode values without truncating them in %s', (language) => {
+    const render = (extra: number) => {
+      const name = '🌙'.repeat(DECK_NAME_LIMIT + extra)
+      const summary = 's'.repeat(DECK_SUMMARY_LIMIT + extra)
+      const aliases = 'd'.repeat(DECK_DETAIL_LIMIT + extra)
+      const markup = renderToStaticMarkup(createElement(DeckProfile, {
+        language,
+        value: { kind: 'character', name, summary, details: { aliases } },
+        onChange: () => {},
+        disabled: false,
+      }))
+      return { markup, name, summary, aliases }
+    }
+
+    expect(render(0).markup).not.toContain('aria-invalid')
+    const { markup, name, summary, aliases } = render(1)
+    expect(markup.match(/aria-invalid="true"/g)).toHaveLength(3)
+    for (const limit of [DECK_NAME_LIMIT, DECK_SUMMARY_LIMIT, DECK_DETAIL_LIMIT]) {
+      expect(markup).toContain(language === 'en' ? `Use no more than ${limit} characters.` : `Gunakan paling banyak ${limit} karakter.`)
+    }
+    expect(markup).toContain(`value="${name}"`)
+    expect(markup).toContain(`>${summary}</textarea>`)
+    expect(markup).toContain(`>${aliases}</textarea>`)
   })
 })

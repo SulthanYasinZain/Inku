@@ -18,6 +18,7 @@ const copy = {
         heading: 'Naskah di cloud',
         paragraphs: [
           'Inku menyimpan cerita pribadi, volume, judul dan isi bab terakhir yang tersinkron, nomor versi bab, serta penghitung penggunaan bantuan AI di Cloudflare D1. Akunmu diperlukan untuk membuka naskah. Naskah tidak dienkripsi secara end-to-end: server Inku dapat membacanya untuk menyediakan layanan.',
+          'Inku juga menyimpan catatan tokoh yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1.',
         ],
       },
       {
@@ -30,13 +31,15 @@ const copy = {
         heading: 'Bantuan menulis dengan AI',
         paragraphs: [
           'Bantuan AI bersifat opsional. Jika fitur ini diaktifkan, Inku hanya mengirim cuplikan terbatas dari naskah yang sudah tersimpan di cloud ke Cloudflare Workers AI saat kamu meminta saran. Cuplikan ini mungkin tidak memuat detail dari bagian sebelumnya.',
+          'Inku tidak mengirim catatan cerita atau hubungan antarcatatan sebagai masukan AI. Jika kamu memasukkan isinya ke naskah, isi tersebut bisa ikut terkirim sebagai bagian dari cuplikan.',
           'Inku tidak menyimpan riwayat permintaan AI atau saran yang kamu tolak. Saran yang kamu terima menjadi bagian dari naskah dan tersimpan seperti tulisan lain.',
         ],
       },
       {
         heading: 'Ekspor dan hapus cerita',
         paragraphs: [
-          'Kamu bisa mengekspor naskah sebagai berkas teks (.txt) dan menghapus cerita dari perpustakaan. Menghapus cerita juga menghapus volume dan babnya dari penyimpanan cloud aktif. Pada paket D1 Free, sistem pemulihan Cloudflare masih dapat memulihkan data yang dihapus hingga tujuh hari.',
+          'Kamu bisa mengekspor naskah sebagai berkas teks (.txt). Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
+          'Menghapus cerita dari perpustakaan juga menghapus volume, bab, catatan cerita, dan hubungan antarcatatannya dari penyimpanan cloud aktif. Menghapus satu catatan juga menghapus hubungan yang terhubung ke catatan itu. Pada paket D1 Free, sistem pemulihan Cloudflare masih dapat memulihkan data yang dihapus hingga tujuh hari.',
           'Inku tidak bisa menghapus salinan di perangkat yang tidak terhubung. Periksa data situs di browser pada setiap perangkat yang pernah kamu pakai. Berkas yang sudah diekspor juga perlu kamu hapus sendiri.',
         ],
       },
@@ -57,6 +60,7 @@ const copy = {
         heading: 'Manuscripts in the cloud',
         paragraphs: [
           'Inku stores your private stories, volumes, the latest synced chapter titles and text, chapter version numbers, and AI usage counts in Cloudflare D1. You need your account to open your manuscript. Manuscripts aren’t end-to-end encrypted: Inku’s server can read them to provide the service.',
+          'Inku also stores the character notes you create and any relationships you add between them in Cloudflare D1.',
         ],
       },
       {
@@ -69,13 +73,15 @@ const copy = {
         heading: 'AI writing assistance',
         paragraphs: [
           'AI assistance is optional. When it’s enabled, Inku sends a limited set of excerpts from your cloud-saved manuscript to Cloudflare Workers AI only when you ask for a suggestion. Those excerpts may leave out earlier details.',
+          'Inku doesn’t send story notes or their relationships as AI input. If you write any of that material into your manuscript, it may be included in an excerpt.',
           'Inku doesn’t keep a history of AI prompts or suggestions you reject. Suggestions you accept become part of your manuscript and are saved like any other writing.',
         ],
       },
       {
         heading: 'Exporting and deleting stories',
         paragraphs: [
-          'You can export your manuscript as a plain-text file (.txt) and delete a story from your library. Deleting a story also removes its volumes and chapters from active cloud storage. On the D1 Free plan, Cloudflare’s recovery system may still be able to recover deleted data for up to seven days.',
+          'You can export your manuscript as a plain-text file (.txt). The manuscript export doesn’t include separate story notes or their relationships.',
+          'Deleting a story from your library also removes its volumes, chapters, story notes, and their relationships from active cloud storage. Deleting an individual note also removes the relationships connected to it. On the D1 Free plan, Cloudflare’s recovery system may still be able to recover deleted data for up to seven days.',
           'Inku can’t erase copies on disconnected devices. Check the site’s browser data on each device you’ve used. Any files you’ve exported also need to be deleted separately.',
         ],
       },

@@ -1,6 +1,6 @@
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type MouseEvent, type ReactNode,
+  type MouseEvent, type ReactNode, type RefObject,
 } from 'react'
 import { useEditor } from '@tiptap/react'
 import type {
@@ -28,6 +28,48 @@ const continueApi = '/api/ai/continue'
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
 const volumeApi = (id: string) => `/api/volumes/${encodeURIComponent(id)}`
 const quietText = `${quietClass} px-2 text-sm`
+
+const deckCopy = {
+  en: { title: 'Story deck', loading: 'Opening the story deck…', failed: 'Could not open the story deck.', unavailable: 'Story deck unavailable.' },
+  id: { title: 'Katalog cerita', loading: 'Membuka katalog cerita…', failed: 'Katalog cerita tidak dapat dibuka.', unavailable: 'Katalog cerita tidak tersedia.' },
+} as const
+
+function LazyDeck({ language, storyId, request, trigger, onClose, onAccessLost }: {
+  language: Language
+  storyId: string
+  request: <T>(path: string, options?: Parameters<typeof requestStoryApi>[2]) => Promise<T>
+  trigger: RefObject<HTMLButtonElement | null>
+  onClose: () => void
+  onAccessLost: () => void
+}) {
+  const [module, setModule] = useState<typeof import('../decks/DeckDialog')>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const text = deckCopy[language]
+  useEffect(() => {
+    let current = true
+    void import('../decks/DeckDialog').then(
+      (loaded) => { if (current) setModule(loaded) },
+      () => { if (current) setFailed(true) },
+    )
+    return () => { current = false }
+  }, [attempt])
+  if (module) return <module.DeckDialog {...{ language, storyId, request, trigger, onClose, onAccessLost }} />
+  return (
+    <EditorDialog title={text.title} locked={false} onClose={onClose}>
+      <p className={`mt-2 ${detailClass}`} role={failed ? 'alert' : 'status'}>{failed ? text.failed : text.loading}</p>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <button type="button" className={quietText} data-initial-focus onClick={onClose}>
+          {language === 'id' ? 'Tutup' : 'Close'}
+        </button>
+        {failed && <button type="button" className={buttonClass} onClick={() => {
+          setFailed(false)
+          setAttempt((value) => value + 1)
+        }}>{libraryCopy[language].retry}</button>}
+      </div>
+    </EditorDialog>
+  )
+}
 
 function WritingBar({ title, library, languageSwitch, actions, onBack }: {
   title?: string
@@ -136,6 +178,11 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const [bytes, setBytes] = useState(0)
   const [workIssue, setWorkIssue] = useState<{ code: WorkIssue; retry?: Intent }>()
   const [dialog, setDialog] = useState<Dialog>()
+  const [deckOpen, setDeckOpen] = useState<string>()
+  const [deckDenied, setDeckDenied] = useState<string>()
+  const deckTrigger = useRef<HTMLButtonElement>(null)
+  const deckScope = JSON.stringify([story.id, userId, sessionId])
+  const showDeck = access === 'active' && deckOpen === deckScope && deckDenied !== deckScope
   const sync = useRef<ChapterSync | null>(null)
   const editing = useRef<{ chapterId: string; lease: ChapterLease } | null>(null)
   const inMemory = useRef(new Map<string, RecoveryDraft>())
@@ -173,6 +220,20 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       setExpanded(false)
     }
   }, [access, sessionId, onUnauthorized])
+
+  useLayoutEffect(() => {
+    setDeckOpen(undefined)
+    setDeckDenied(undefined)
+  }, [deckScope, access])
+
+  const closeDeck = useCallback(() => {
+    setDeckOpen(undefined)
+    deckTrigger.current?.focus()
+  }, [])
+  const denyDeck = useCallback(() => {
+    setDeckOpen(undefined)
+    setDeckDenied(deckScope)
+  }, [deckScope])
 
   const request = useCallback(async <T,>(path: string, options: Parameters<typeof requestStoryApi>[2] = {}) => {
     const mount = lifetime.current
@@ -401,7 +462,11 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     function connection() { sync.current?.setOnline(navigator.onLine) }
     function keydown(event: KeyboardEvent) {
       if (event.key.toLowerCase() !== 's' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-      if (auth.current.access === 'locked') return
+      if (showDeck) {
+        event.preventDefault()
+        return
+      }
+      if (event.defaultPrevented || auth.current.access === 'locked') return
       event.preventDefault()
       if (!busyRef.current && !event.repeat && !event.isComposing) void sync.current?.flush()
     }
@@ -421,7 +486,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       window.removeEventListener('keydown', keydown)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [retireChapter])
+  }, [retireChapter, showDeck])
 
   async function appendChapter(volumeId: string) {
     const { chapter } = await request<{ chapter: ChapterMetadata }>(
@@ -672,6 +737,22 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
         <aside id="story-outline" className="writing-outline" data-expanded={expanded}>
           <nav aria-label={library.outline}>
             <h2 className="px-2 text-sm font-semibold">{library.outline}</h2>
+            {access === 'active' && (deckDenied === deckScope
+              ? <p className={`px-2 py-2 ${detailClass}`} role="status">{deckCopy[language].unavailable}</p>
+              : <div>
+                <button ref={deckTrigger} type="button" className={quietText} aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.currentTarget.focus()
+                    setDeckOpen(deckScope)
+                  }}>
+                  <svg aria-hidden="true" className="mr-2 shrink-0" width="16" height="16" viewBox="0 0 20 20"
+                    fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3.5" y="5.5" width="13" height="10" rx="1.5" />
+                    <path d="M6 3h8M7 9h6m-6 3h4" />
+                  </svg>
+                  {deckCopy[language].title}
+                </button>
+              </div>)}
             <button type="button" className={`${quietText} mt-1`} disabled={busy}
               onClick={() => requestNavigation({ kind: 'volume' })}>
               <span aria-hidden="true" className="mr-2 text-base">+</span>{text.addVolume}
@@ -837,6 +918,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
             downloadChapter={open ? downloadVisibleChapter : undefined} savedChapter={open?.mode === 'read-only'} />
         </EditorDialog>
       )}
+      {showDeck && <LazyDeck key={deckScope} language={language} storyId={story.id} request={request}
+        trigger={deckTrigger} onClose={closeDeck} onAccessLost={denyDeck} />}
       {dialog?.kind === 'renameVolume' && (
         <RenameDialog kind="volume" currentTitle={dialog.volume.title} text={text} library={library} locked={busy}
           onClose={() => setDialog(undefined)} onSubmit={(nextTitle) => renameVolume(dialog.volume, nextTitle)} />

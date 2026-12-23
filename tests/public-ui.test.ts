@@ -46,6 +46,29 @@ describe('public privacy route', () => {
     expect(page).toContain('perangkat yang tidak terhubung')
     expect(useSession).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['en', [
+      'character notes you create and any relationships you add between them in Cloudflare D1',
+      'doesn’t send story notes or their relationships as AI input',
+      'If you write any of that material into your manuscript, it may be included in an excerpt.',
+      'The manuscript export doesn’t include separate story notes or their relationships.',
+      'also removes its volumes, chapters, story notes, and their relationships from active cloud storage',
+      'Deleting an individual note also removes the relationships connected to it.',
+    ]],
+    ['id', [
+      'catatan tokoh yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1',
+      'tidak mengirim catatan cerita atau hubungan antarcatatan sebagai masukan AI',
+      'Jika kamu memasukkan isinya ke naskah, isi tersebut bisa ikut terkirim sebagai bagian dari cuplikan.',
+      'Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
+      'juga menghapus volume, bab, catatan cerita, dan hubungan antarcatatannya dari penyimpanan cloud aktif',
+      'Menghapus satu catatan juga menghapus hubungan yang terhubung ke catatan itu.',
+    ]],
+  ] as const)('discloses deck storage, AI, export, and deletion in %s', (language, disclosures) => {
+    const page = renderRoute('/privacy', language)
+
+    for (const disclosure of disclosures) expect(page).toContain(disclosure)
+  })
 })
 
 describe('landing privacy and editor preview', () => {

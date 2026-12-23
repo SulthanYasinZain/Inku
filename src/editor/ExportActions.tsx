@@ -8,7 +8,7 @@ export const exportCopy = {
   id: {
     action: 'Ekspor',
     heading: 'Ekspor cerita',
-    savedNote: 'Unduh versi cerita yang tersimpan di akun sebagai .txt. Draf yang belum tersinkron dan salinan konflik tidak disertakan.',
+    savedNote: 'Berkas .txt ini hanya berisi naskah yang tersimpan di akun, tanpa catatan atau hubungan di Katalog cerita, draf yang belum tersinkron, atau salinan konflik.',
     localNote: 'Unduhan bab menyertakan teks yang terlihat saat ini, termasuk perubahan yang belum tersimpan.',
     story: 'Unduh cerita dari akun',
     chapter: 'Unduh bab ini',
@@ -20,7 +20,7 @@ export const exportCopy = {
   en: {
     action: 'Export',
     heading: 'Export story',
-    savedNote: 'Download the story saved to your account as a .txt file. Unsynced drafts and conflict copies are not included.',
+    savedNote: 'This .txt contains only the manuscript saved to your account, not Story deck notes or relationships, unsynced drafts, or conflict copies.',
     localNote: 'The chapter download includes the text you see now, including unsaved changes.',
     story: 'Download account-saved story',
     chapter: 'Download this chapter',
