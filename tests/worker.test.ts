@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { URL } from 'node:url'
 import { makeSignature } from 'better-auth/crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +9,7 @@ import {
   STORY_COVER_COLORS, type ChapterDetail, type ChapterMetadata, type ChapterSaved, type ContinueRequest,
   type StoryDetail, type StoryExportPage, type StoryList, type VolumeMetadata,
 } from '../shared/contracts'
+import type { DeckDraft, DeckEntry, DeckLink, DeckPage } from '../shared/decks'
 import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes, type ProseDocument } from '../shared/document'
 import type { ContinuationProvider } from '../worker/ai/continue'
 import type { ApiEnv } from '../worker/api'
@@ -18,6 +21,7 @@ const secret = 'test-fixture-only-not-for-deployment'
 const noStore = 'private, no-store'
 const googleFixture = { method: 'oauth', oauth: { providerId: 'google' } }
 let proxy: PlatformProxy<Pick<AuthEnv, 'DB'>>
+let fixtureDir: string | undefined
 let env: AuthEnv
 const legacyStoryId = '00000000-0000-4000-8000-000000000003'
 let legacyCookie: string
@@ -60,9 +64,17 @@ async function readStory(response: Response) {
 }
 
 beforeAll(async () => {
-  proxy = await getPlatformProxy({ persist: false, remoteBindings: false, envFiles: [] })
+  // Do not load the app's Wrangler config, which includes AI and can pick up .dev.vars.
+  fixtureDir = await mkdtemp(join(tmpdir(), 'inku-worker-fixture-'))
+  const configPath = join(fixtureDir, 'wrangler.json')
+  await writeFile(configPath, JSON.stringify({
+    name: 'inku-worker-fixture',
+    compatibility_date: '2026-12-10',
+    d1_databases: [{ binding: 'DB', database_name: 'inku-fixture', database_id: crypto.randomUUID() }],
+  }))
+  proxy = await getPlatformProxy({ configPath, persist: false, remoteBindings: false, envFiles: [] })
   env = { DB: proxy.env.DB, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret }
-  for (const file of ['0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql']) {
+  for (const file of ['0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql']) {
     if (file === '0003_story_cover.sql') {
       const { user, cookie } = await writer()
       legacyCookie = cookie
@@ -73,10 +85,14 @@ beforeAll(async () => {
     await env.DB.batch(sql.split(';').map((statement) => statement.trim()).filter(Boolean)
       .map((statement) => env.DB.prepare(statement)))
   }
-}, 20_000)
+}, 60_000)
 
 afterAll(async () => {
-  await proxy?.dispose()
+  try {
+    await proxy?.dispose()
+  } finally {
+    if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true })
+  }
 })
 
 it('serves a public health check and uncached JSON for unknown API routes', async () => {
@@ -204,6 +220,265 @@ it('enforces writing limits and ownership cascades in D1', async () => {
 // These integration cases can make dozens of sequential authenticated requests to
 // a separate local D1 process. Allow for slower machines without changing unit-test limits.
 const integration = { timeout: 30_000 }
+
+describe('story decks', integration, () => {
+  const character: DeckDraft = {
+    kind: 'character', name: 'Mara', summary: 'A cartographer', details: { motivations: 'Find the coast' },
+  }
+  const item: DeckDraft = { kind: 'item', name: 'Compass', summary: '', details: { properties: 'Brass' } }
+  const location: DeckDraft = { kind: 'location', name: 'Harbor', summary: '', details: { connections: 'Northern road' } }
+
+  async function newStory(cookie: string) {
+    const response = await stories('', 'POST', cookie, {})
+    expect(response.status).toBe(201)
+    return readStory(response)
+  }
+
+  async function fixture() {
+    const owner = await writer()
+    const story = await newStory(owner.cookie)
+    const base = `/stories/${story.id}/deck`
+    return {
+      ...owner, story, base,
+      request: (path = '', method = 'GET', body?: unknown) => api(base + path, method, owner.cookie, body),
+    }
+  }
+
+  async function createEntry(f: Awaited<ReturnType<typeof fixture>>, body = character) {
+    const response = await f.request('', 'POST', body)
+    expect(response.status).toBe(201)
+    expect(response.headers.get('Cache-Control')).toBe(noStore)
+    return (await readJson<{ entry: DeckEntry }>(response)).entry
+  }
+
+  it('creates, reads, updates and deletes a versioned entry without changing the writing API', async () => {
+    const f = await fixture()
+    const entry = await createEntry(f)
+    const path = `/${entry.id}`
+    expect(entry).toEqual({
+      ...character, id: expect.any(String), storyId: f.story.id, version: 1,
+      createdAt: expect.any(Number), updatedAt: expect.any(Number),
+    })
+    expect(await (await f.request(path)).json()).toEqual({ entry })
+    expect(await (await f.request('?kind=character')).json()).toEqual({ entries: [entry], nextCursor: null })
+    const changes = { ...character, name: 'Mara Vale', details: { appearance: 'Red coat' } }
+    const saved = await f.request(path, 'PUT', { ...changes, version: 1 })
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toEqual({
+      entry: { ...entry, ...changes, version: 2, updatedAt: expect.any(Number) },
+    })
+    expect((await f.request(path, 'DELETE', { version: 2 })).status).toBe(204)
+    await expectError(await f.request(path), 404, 'NOT_FOUND')
+    expect(await (await f.request('?kind=character')).json()).toEqual({ entries: [], nextCursor: null })
+
+    expect(await readStory(await stories(`/${f.story.id}`, 'GET', f.cookie))).toEqual(f.story)
+    expect((await readStory(await stories(`/${legacyStoryId}`, 'GET', legacyCookie))).title).toBe('Existing story')
+    expect(await (await api(`/stories/${legacyStoryId}/deck?kind=character`, 'GET', legacyCookie)).json())
+      .toEqual({ entries: [], nextCursor: null })
+  })
+
+  it('applies origin, session, expected-user and parent ownership checks', async () => {
+    const f = await fixture()
+    const other = await writer()
+    const entry = await createEntry(f)
+    const target = await createEntry(f, item)
+    const entryPath = `/${entry.id}`
+    const anotherStory = await newStory(f.cookie)
+    const routes = [
+      ['GET', '?kind=character', undefined], ['GET', entryPath, undefined], ['POST', '', character],
+      ['PUT', entryPath, { ...character, version: 1 }], ['DELETE', entryPath, { version: 1 }],
+      ['GET', `${entryPath}/links`, undefined], ['POST', `${entryPath}/links`, { targetId: target.id, label: 'Owns' }],
+      ['DELETE', `${entryPath}/links/${crypto.randomUUID()}`, undefined],
+    ] as const
+    for (const [method, path, body] of routes) {
+      await expectError(await api(f.base + path, method, undefined, body), 401, 'UNAUTHENTICATED')
+      await expectError(await api(f.base + path, method, other.cookie, body), 404, 'NOT_FOUND')
+      const headers = { cookie: f.cookie, origin, 'content-type': 'application/json', 'X-Inku-User': other.user.id }
+      await expectError(await app.request(`${origin}/api${f.base}${path}`, {
+        method, headers, body: JSON.stringify(body),
+      }, env), 401, 'UNAUTHENTICATED')
+      if (method !== 'GET') {
+        await expectError(await app.request(`${origin}/api${f.base}${path}`, {
+          method, headers: { ...headers, origin: 'https://foreign.example', 'X-Inku-User': f.user.id },
+          body: JSON.stringify(body),
+        }, env), 403, 'FORBIDDEN_ORIGIN')
+      }
+    }
+    for (const [method, path, body] of routes.filter(([, path]) => path.startsWith(entryPath))) {
+      await expectError(await api(`/stories/${anotherStory.id}/deck${path}`, method, f.cookie, body), 404, 'NOT_FOUND')
+    }
+  })
+
+  it('rejects invalid bodies, wrong-kind details and changes to kind', async () => {
+    const f = await fixture()
+    const entry = await createEntry(f)
+    for (const body of [
+      null, [], {}, { ...character, version: 1 }, { ...character, kind: 'unknown' },
+      { ...character, name: '  ' }, { ...character, summary: 1 }, { ...character, details: [] },
+      { ...character, details: { aliases: ['Mara'] } }, { ...character, details: { properties: 'Brass' } },
+      { ...item, details: { connections: '' } }, { ...location, details: { unknown: '' } },
+    ]) {
+      await expectError(await f.request('', 'POST', body), 400, 'VALIDATION')
+    }
+    await expectError(await app.request(`${origin}/api${f.base}`, {
+      method: 'POST', headers: { cookie: f.cookie, origin, 'content-type': 'application/json' }, body: '{',
+    }, env), 400, 'VALIDATION')
+    const path = `/${entry.id}`
+    for (const body of [{ ...item, version: 1 }, { ...character, version: 0 }, character]) {
+      await expectError(await f.request(path, 'PUT', body), 400, 'VALIDATION')
+    }
+    await expectError(await f.request(path, 'DELETE', { version: '1' }), 400, 'VALIDATION')
+    expect(await (await f.request(path)).json()).toEqual({ entry })
+  })
+
+  it('allows only one concurrent write at a version and will not delete with a stale version', async () => {
+    const f = await fixture()
+    const entry = await createEntry(f)
+    const path = `/${entry.id}`
+    const responses = await Promise.all(['First', 'Second'].map((name) =>
+      f.request(path, 'PUT', { ...character, name, version: 1 })))
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409])
+    const winner = await readJson<{ entry: DeckEntry }>(responses.find(({ status }) => status === 200)!)
+    expect(winner.entry.version).toBe(2)
+    expect(await (await f.request(path)).json()).toEqual(winner)
+    await expectError(responses.find(({ status }) => status === 409)!, 409, 'VERSION_CONFLICT', { currentVersion: 2 })
+    await expectError(await f.request(path, 'DELETE', { version: 1 }), 409, 'VERSION_CONFLICT', { currentVersion: 2 })
+    expect(await (await f.request(path)).json()).toEqual(winner)
+
+    const races = await Promise.all([
+      f.request(path, 'PUT', { ...character, version: 2 }),
+      f.request(path, 'DELETE', { version: 2 }),
+    ])
+    // If DELETE serializes first, the PUT can see an absent row instead of a stale version.
+    if (races[0].status === 200) {
+      expect(races[1].status).toBe(409)
+      expect((await readJson<{ entry: DeckEntry }>(await f.request(path))).entry.version).toBe(3)
+    } else {
+      expect([404, 409]).toContain(races[0].status)
+      expect(races[1].status).toBe(204)
+      await expectError(await f.request(path), 404, 'NOT_FOUND')
+    }
+  })
+
+  it('pages one kind in ID order without dropping or repeating the lookahead entry', async () => {
+    const f = await fixture()
+    const ids: string[] = []
+    for (let i = 0; i < 25; i++) {
+      ids.push((await createEntry(f, { ...character, name: `Character ${i}` })).id)
+    }
+    ids.sort()
+    const prop = await createEntry(f, item)
+    for (const query of ['', '?kind=other', '?kind=character&after=bad']) {
+      await expectError(await f.request(query), 400, 'VALIDATION')
+    }
+    const first = await readJson<DeckPage>(await f.request('?kind=character'))
+    expect(first.entries.map(({ id }) => id)).toEqual(ids.slice(0, 24))
+    expect(first.nextCursor).toBe(ids[23])
+    const last = await readJson<DeckPage>(
+      await f.request(`?kind=character&after=${first.nextCursor}`),
+    )
+    expect(last.entries.map(({ id }) => id)).toEqual(ids.slice(24))
+    expect(last.nextCursor).toBeNull()
+    const props = await readJson<DeckPage>(await f.request('?kind=item'))
+    expect(props).toEqual({ entries: [prop], nextCursor: null })
+  })
+
+  it('lists links from both ends, resolves current names, and removes links on delete', async () => {
+    const f = await fixture()
+    const source = await createEntry(f)
+    const target = await createEntry(f, item)
+    const third = await createEntry(f, location)
+    const sourcePath = `/${source.id}/links`
+    const targetPath = `/${target.id}/links`
+    const body = { targetId: target.id, label: 'Carries' }
+    const created = await f.request(sourcePath, 'POST', body)
+    expect(created.status).toBe(201)
+    const { link } = await readJson<{ link: DeckLink }>(created)
+    expect(link).toEqual({
+      id: expect.any(String), sourceId: source.id, targetId: target.id, label: body.label,
+      otherName: target.name, otherKind: target.kind,
+    })
+    const replay = await f.request(sourcePath, 'POST', body)
+    expect([200, 201]).toContain(replay.status)
+    expect(await replay.json()).toEqual({ link })
+    expect(await (await f.request(sourcePath)).json()).toEqual({ links: [link], nextCursor: null })
+    expect(await (await f.request(targetPath)).json()).toEqual({
+      links: [{ ...link, otherName: source.name, otherKind: source.kind }], nextCursor: null,
+    })
+    expect((await f.request(`/${target.id}`, 'PUT', { ...item, name: 'Old compass', version: 1 })).status).toBe(200)
+    expect(await (await f.request(sourcePath)).json()).toEqual({
+      links: [{ ...link, otherName: 'Old compass' }], nextCursor: null,
+    })
+    await expectError(await f.request(`/${third.id}/links/${link.id}`, 'DELETE'), 404, 'NOT_FOUND')
+    expect((await f.request(`${targetPath}/${link.id}`, 'DELETE')).status).toBe(204)
+    for (const path of [sourcePath, targetPath]) {
+      expect(await (await f.request(path)).json()).toEqual({ links: [], nextCursor: null })
+    }
+
+    const counts = async () => Promise.all(['deck_entries', 'deck_links'].map((table) =>
+      env.DB.prepare(`SELECT count(*) AS total FROM ${table} WHERE story_id = ?`).bind(f.story.id).first<number>('total')))
+    expect((await f.request(sourcePath, 'POST', body)).status).toBe(201)
+    expect(await counts()).toEqual([3, 1])
+    expect((await f.request(`/${target.id}`, 'DELETE', { version: 2 })).status).toBe(204)
+    expect(await counts()).toEqual([2, 0])
+    expect((await f.request(sourcePath, 'POST', { ...body, targetId: third.id })).status).toBe(201)
+    expect(await counts()).toEqual([2, 1])
+    expect((await stories(`/${f.story.id}`, 'DELETE', f.cookie)).status).toBe(204)
+    expect(await counts()).toEqual([0, 0])
+  })
+
+  it('pages interleaved incoming and outgoing links with one exclusive cursor', async () => {
+    const f = await fixture()
+    const center = await createEntry(f)
+    const neighbor = await createEntry(f, item)
+    const path = `/${center.id}/links`
+    const prefix = crypto.randomUUID().slice(0, -4)
+    // Deterministic IDs make incoming and outgoing rows alternate in the merged index order.
+    const expected: DeckLink[] = Array.from({ length: 27 }, (_, index) => ({
+      id: prefix + index.toString(16).padStart(4, '0'),
+      sourceId: index % 2 ? neighbor.id : center.id,
+      targetId: index % 2 ? center.id : neighbor.id,
+      label: `Link ${index}`,
+      otherName: neighbor.name,
+      otherKind: neighbor.kind,
+    }))
+    const insert = env.DB.prepare(`
+      INSERT INTO deck_links (id, story_id, source_id, target_id, label, created_at)
+      VALUES (?, ?, ?, ?, ?, 1)
+    `)
+    await env.DB.batch([...expected].reverse().map(({ id, sourceId, targetId, label }) =>
+      insert.bind(id, f.story.id, sourceId, targetId, label)))
+
+    for (const query of ['after=', 'after=not-a-uuid', `after=${expected[0].id}&after=${expected[1].id}`]) {
+      await expectError(await f.request(`${path}?${query}`), 400, 'VALIDATION')
+    }
+    const first = await f.request(path)
+    expect(first.status).toBe(200)
+    const page = await readJson<{ links: DeckLink[]; nextCursor: string | null }>(first)
+    expect(page).toEqual({ links: expected.slice(0, 24), nextCursor: expected[23].id })
+    const last = await f.request(`${path}?after=${page.nextCursor}`)
+    expect(last.status).toBe(200)
+    expect(await last.json()).toEqual({ links: expected.slice(24), nextCursor: null })
+  })
+
+  it('rejects self-links and does not disclose missing or out-of-scope link targets', async () => {
+    const f = await fixture()
+    const foreign = await fixture()
+    const sameOwnerStory = await newStory(f.cookie)
+    const source = await createEntry(f)
+    const foreignTarget = await createEntry(foreign, item)
+    const response = await api(`/stories/${sameOwnerStory.id}/deck`, 'POST', f.cookie, item)
+    expect(response.status).toBe(201)
+    const sameOwnerTarget = (await readJson<{ entry: DeckEntry }>(response)).entry
+    const path = `/${source.id}/links`
+    await expectError(await f.request(path, 'POST', { targetId: source.id, label: 'Self' }), 400, 'VALIDATION')
+    await expectError(await f.request(path, 'POST', { targetId: source.id, label: 123 }), 400, 'VALIDATION')
+    for (const targetId of [crypto.randomUUID(), foreignTarget.id, sameOwnerTarget.id]) {
+      await expectError(await f.request(path, 'POST', { targetId, label: 'Carries' }), 404, 'NOT_FOUND')
+    }
+    expect(await (await f.request(path)).json()).toEqual({ links: [], nextCursor: null })
+  })
+})
 
 describe('private stories', integration, () => {
   it('requires a persisted Better Auth session on every route', async () => {
@@ -746,6 +1021,34 @@ describe('continuation', integration, () => {
     expect(await snapshot()).toEqual(before)
   })
 
+  it('sends manuscript excerpts but no deck text or link labels to the simulated provider', async () => {
+    const text = 'Mara watched the ferry come in.'
+    const f = await fixture(prose(text))
+    const deck = `/stories/${f.body.storyId}/deck`
+    const create = async (draft: DeckDraft) => {
+      const response = await api(deck, 'POST', f.cookie, draft)
+      expect(response.status).toBe(201)
+      return (await readJson<{ entry: DeckEntry }>(response)).entry
+    }
+    const mara = await create({
+      kind: 'character', name: 'Mara', summary: 'A deck-only summary', details: { aliases: 'An unpublished alias' },
+    })
+    const item = await create({
+      kind: 'item', name: 'An unmentioned compass', summary: '', details: { ownership: 'Private inventory' },
+    })
+    const linked = await api(`${deck}/${mara.id}/links`, 'POST', f.cookie, {
+      targetId: item.id, label: 'An unpublished connection',
+    })
+    expect(linked.status).toBe(201)
+
+    const provider = vi.fn<ContinuationProvider>().mockResolvedValue(suggestion)
+    const response = await post(createApp(provider), {
+      ...f.body, cursor: { block: 0, offset: text.length },
+    }, f.cookie)
+    expect(response.status).toBe(200)
+    expect(provider.mock.calls).toEqual([[{ language: 'id', excerpts: [{ id: 'p1', text }] }]])
+  })
+
   it('deduplicates the opening when it is the previous chapter and uses it at an empty active cursor', async () => {
     const quote = 'The brass token was in her boot.'
     const f = await fixture(prose(quote))
@@ -935,7 +1238,7 @@ describe('continuation', integration, () => {
       await env.DB.prepare('DELETE FROM ai_usage_daily').run()
     })
 
-    it('fails closed for disabled/missing config, unavailable bindings, and local or mismatched request origins', async () => {
+    it('fails closed for disabled/missing config, unavailable bindings, and limiter errors', async () => {
       const { bindings, run, limit } = config()
       const f = await anchored(bindings)
       for (const overrides of [
@@ -944,16 +1247,6 @@ describe('continuation', integration, () => {
       ]) {
         await expectError(await request({ ...bindings, ...overrides }, f), 503, 'DEPENDENCY_UNAVAILABLE')
       }
-      const localAuth = { ...bindings, BETTER_AUTH_URL: origin }
-      const local = await anchored(localAuth)
-      await expectError(await request(localAuth, local), 503, 'DEPENDENCY_UNAVAILABLE')
-      const secureLoopback = { ...bindings, BETTER_AUTH_URL: 'https://localhost:5173' }
-      const loopback = await anchored(secureLoopback)
-      await expectError(await request(secureLoopback, loopback), 503, 'DEPENDENCY_UNAVAILABLE')
-      await expectError(await app.request('https://other.example.test/api/ai/continue', {
-        method: 'POST', headers: { origin: testOrigin, cookie: f.cookie, 'content-type': 'application/json' },
-        body: JSON.stringify(f.body),
-      }, bindings), 503, 'DEPENDENCY_UNAVAILABLE')
       expect(limit).not.toHaveBeenCalled()
       expect(run).not.toHaveBeenCalled()
       expect(await usage()).toEqual({})
@@ -961,6 +1254,24 @@ describe('continuation', integration, () => {
       limit.mockRejectedValueOnce(new Error('Unsanitized limiter error'))
       await expectError(await request(bindings, f), 503, 'DEPENDENCY_UNAVAILABLE')
       expect(limit.mock.calls).toEqual([[{ key: f.user.id }]])
+      expect(run).not.toHaveBeenCalled()
+      expect(await usage()).toEqual({})
+    })
+
+    it('blocks localhost and mismatched request hostnames before rate limiting or inference', async () => {
+      const { bindings, run, limit } = config()
+      for (const localOrigin of [origin, 'https://localhost:5173', 'https://writing.localhost:5173']) {
+        const localAuth = { ...bindings, BETTER_AUTH_URL: localOrigin }
+        await expectError(await request(localAuth, await anchored(localAuth)), 503, 'DEPENDENCY_UNAVAILABLE')
+      }
+      const f = await anchored(bindings)
+      await expectError(await app.request('https://other.example.test/api/ai/continue', {
+        method: 'POST', headers: {
+          origin: testOrigin, cookie: f.cookie, 'content-type': 'application/json', 'X-Inku-User': f.user.id,
+        },
+        body: JSON.stringify(f.body),
+      }, bindings), 503, 'DEPENDENCY_UNAVAILABLE')
+      expect(limit).not.toHaveBeenCalled()
       expect(run).not.toHaveBeenCalled()
       expect(await usage()).toEqual({})
     })

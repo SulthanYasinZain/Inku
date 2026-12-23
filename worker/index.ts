@@ -3,6 +3,8 @@ import { continuationRoutes, type ContinuationProvider } from './ai/continue'
 import { apiError, type ApiEnv } from './api'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
+import deckLinks from './deckLinks'
+import decks from './decks'
 import stories from './stories'
 
 export function createApp(provider?: ContinuationProvider) {
@@ -27,6 +29,8 @@ export function createApp(provider?: ContinuationProvider) {
   app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
   app.route('/', stories)
   app.route('/', chapters)
+  app.route('/', decks)
+  app.route('/', deckLinks)
   app.route('/', continuationRoutes(provider))
 
   app.notFound((c) => apiError(c, 'NOT_FOUND'))
