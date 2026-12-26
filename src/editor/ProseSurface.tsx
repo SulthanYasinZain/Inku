@@ -1,4 +1,6 @@
 import { EditorContent, useEditorState, type Editor } from '@tiptap/react'
+import { LinkPassage } from '../decks/LinkPassage'
+import type { requestStoryApi } from '../library/api'
 import { quietClass } from '../ui'
 import type { EditorCopy } from './copy'
 import { useContinuation, type ContinuationConfig } from './ContinuationReview'
@@ -13,8 +15,9 @@ export function RenameIcon() {
   )
 }
 
-export function ProseSurface({ editor, text, locked, readOnly, continuation }: {
+export function ProseSurface({ editor, text, locked, readOnly, continuation, request }: {
   continuation?: ContinuationConfig
+  request: <T>(path: string, options?: Parameters<typeof requestStoryApi>[2]) => Promise<T>
   editor: Editor; text: EditorCopy; locked: boolean; readOnly: boolean
 }) {
   const { toggle, review } = useContinuation(editor, continuation, locked || readOnly)
@@ -56,6 +59,9 @@ export function ProseSurface({ editor, text, locked, readOnly, continuation }: {
           </button>
         ))}
         {toggle}
+        {continuation && <LinkPassage
+          key={JSON.stringify([continuation.userId, continuation.sessionId, continuation.storyId, continuation.sync.chapterId])}
+          editor={editor} config={continuation} request={request} locked={locked} />}
       </div>}
       {review}
       <div className="writing-body">

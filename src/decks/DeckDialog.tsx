@@ -3,6 +3,7 @@ import { DECK_KINDS, parseDeckDraft, type DeckDraft, type DeckEntry, type DeckKi
 import type { Language } from '../i18n'
 import { storiesApi, StoryApiError, type requestStoryApi } from '../library/api'
 import { DeckConnections } from './DeckConnections'
+import { DeckMentions } from './DeckMentions'
 import { DeckProfile, deckKinds } from './DeckProfile'
 import './deck.css'
 
@@ -17,7 +18,7 @@ const copy = {
     emptySummary: 'No summary yet', more: 'Load more', retry: 'Try again', listing: 'Could not load entries.',
     openError: 'Could not open this entry.', missing: 'This entry is no longer available.',
     discard: 'Discard your unsaved changes to this entry?', remove: 'Delete entry',
-    deleteConfirm: 'Delete this entry and its connections? This cannot be undone.',
+    deleteConfirm: 'Delete this entry, its connections, and its saved passages? This cannot be undone.',
     save: 'Save entry', saving: 'Saving entry…', deleting: 'Deleting entry…', saved: 'Entry saved.',
     removed: 'Entry deleted.', reload: 'Reload saved entry',
     invalid: 'Enter a name and check the field limits before saving.',
@@ -32,7 +33,7 @@ const copy = {
     emptySummary: 'Belum ada ringkasan', more: 'Muat lebih banyak', retry: 'Coba lagi', listing: 'Daftar tidak dapat dimuat.',
     openError: 'Entri ini tidak dapat dibuka.', missing: 'Entri ini sudah tidak tersedia.',
     discard: 'Buang perubahan yang belum disimpan pada entri ini?', remove: 'Hapus entri',
-    deleteConfirm: 'Hapus entri ini beserta kaitannya? Tindakan ini tidak dapat dibatalkan.',
+    deleteConfirm: 'Hapus entri ini beserta kaitan dan kutipan tersimpannya? Tindakan ini tidak dapat dibatalkan.',
     save: 'Simpan entri', saving: 'Menyimpan entri…', deleting: 'Menghapus entri…', saved: 'Entri disimpan.',
     removed: 'Entri dihapus.', reload: 'Muat ulang entri tersimpan',
     invalid: 'Masukkan nama dan periksa batas isian sebelum menyimpan.',
@@ -318,7 +319,7 @@ export function DeckDialog({ language, storyId, request, trigger, onClose, onAcc
         if (event.key.toLowerCase() !== 's' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
         event.preventDefault()
         if (event.repeat || event.nativeEvent.isComposing || locked || blocked || !dirty ||
-          !(event.target instanceof Element) || event.target.closest('.deck-connections')) return
+          !(event.target instanceof Element) || event.target.closest('.deck-mentions, .deck-connections')) return
         profileForm.current?.requestSubmit()
       }}
       onCancel={(event) => { event.preventDefault(); close() }}>
@@ -366,10 +367,16 @@ export function DeckDialog({ language, storyId, request, trigger, onClose, onAcc
                   disabled={locked || !!blocked || (!dirty && !!editor.entry)}>{text.save}</button>
               </div>
             </form>
-            {editor.entry && <div className="deck-connections">
-              <DeckConnections key={editor.entry.id} language={language} storyId={storyId}
-                entry={editor.entry} request={requestConnection} onOpen={openEntry} operationsLocked={locked} />
-            </div>}
+            {editor.entry && <>
+              <div className="deck-mentions">
+                <DeckMentions key={editor.entry.id} language={language} storyId={storyId}
+                  entry={editor.entry} request={requestConnection} operationsLocked={locked} />
+              </div>
+              <div className="deck-connections">
+                <DeckConnections key={editor.entry.id} language={language} storyId={storyId}
+                  entry={editor.entry} request={requestConnection} onOpen={openEntry} operationsLocked={locked} />
+              </div>
+            </>}
           </>
         ) : (
           <>

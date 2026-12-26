@@ -4,6 +4,7 @@ import { apiError, type ApiEnv } from './api'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
 import deckLinks from './deckLinks'
+import deckMentions from './deckMentions'
 import decks from './decks'
 import stories from './stories'
 
@@ -31,6 +32,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.route('/', chapters)
   app.route('/', decks)
   app.route('/', deckLinks)
+  app.route('/', deckMentions)
   app.route('/', continuationRoutes(provider))
 
   app.notFound((c) => apiError(c, 'NOT_FOUND'))

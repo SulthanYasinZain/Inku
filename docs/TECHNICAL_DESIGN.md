@@ -138,9 +138,9 @@ Manual release checks:
 
 1 scaffold+deploy; 2 D1+Google auth; 3 private library; 4 volumes/chapters navigation; 5 Tiptap editor; 6 autosave; 7 IndexedDB recovery; 8 conflicts+Web Locks; 9 export+size limits; 10 AI context engine (fixture); 11 real inference+quotas; 12 hero workflow; 13 bilingual release; 14 dogfooding+case study.
 
-### V2 kickoff: manual story decks (M15–18)
+### V2 kickoff: manual story decks (M15–19)
 
-Local implementation only; not deployed. Before rolling out the code, apply `migrations/0004_story_decks.sql` to the target D1 database with separate authorization. Apply it **before merging to main**, which auto-deploys the code.
+M15–19 are implemented locally only; not deployed. With separate authorization, apply `migrations/0004_story_decks.sql` and then `migrations/0005_deck_mentions.sql` to the target D1 database **before pushing to main**, which auto-deploys the code.
 
 - **M15 — Deck foundation.** D1 `deck_entries` stores story-level entries with a kind, name, summary, and kind-specific text fields. `deck_links` stores labeled, directed relationships between stable entry IDs in the same story. Deleting a story cascades to its entries and links; deleting an entry removes its incoming and outgoing links.
 - **M16 — Characters.** Aliases, appearance, personality, motivations, and relationships.
@@ -149,11 +149,17 @@ Local implementation only; not deployed. Before rolling out the code, apply `mig
 
 The owner-scoped JSON API uses versioned entry CRUD. At `/api/stories/:storyId/deck`, `GET ?kind=...&after=<optional UUID>` lists 24 entries per page and `POST` creates an entry. Use `GET`, `PUT`, or `DELETE` at `/:entryId`; use `GET` or `POST` at `/:entryId/links` and `DELETE` at `/:entryId/links/:linkId` (all relative to the deck path).
 
-Decks are manual: manuscript export and AI input do not read deck data. Chapter passage references via `deck_mentions`, automatic extraction, summaries, and vectorization are not included.
+### M19 — Manual chapter passage links
 
-### Proposed V2 milestones (M19–32)
+A writer can link selected prose in a saved chapter to an entry. D1 `deck_mentions` keeps the original quotation separately from the manuscript until the writer unlinks it or deletes the entry or story, even if later edits remove that text. A changed chapter version makes the link stale; it is never automatically retargeted.
 
-19 manual chapter passage linking via `deck_mentions`; 20 extraction; 21 approval and deduplication; 22 chapter summaries; 23 volume summaries; 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
+The owner-scoped `GET` and `POST /api/stories/:storyId/deck/:entryId/mentions` list and create links. Listing returns pages of 24 with optional `after=<uuid>`; `DELETE` at the same path plus `/:mentionId` unlinks. Creation accepts only `volumeId`, `chapterId`, `chapterVersion`, and `startBlock`, `startOffset`, `endBlock`, `endOffset`. Positions use zero-based block indices and UTF-16 offsets with an exclusive end. The server reconstructs the quote from the specified saved version, using a newline between blocks and for each hard break. Quotes must be nonblank and at most 1,000 UTF-16 units.
+
+Stored passage links and quotes are excluded from manuscript `.txt` exports and AI input, like other deck data. Prose still in the chapter remains eligible for export and bounded AI excerpts as before.
+
+### Proposed V2 milestones (M20–32)
+
+20 extraction; 21 approval and deduplication; 22 chapter summaries; 23 volume summaries; 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
 
 ## Risks
 

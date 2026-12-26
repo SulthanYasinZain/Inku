@@ -46,10 +46,10 @@ describe('signed-in copy', () => {
   it('distinguishes permanent story deletion from manuscript-only export in both locales', () => {
     expect(libraryCopy.id.atCapacity).toMatch(/\.txt hanya menyimpan naskah yang sudah tersinkron, bukan Katalog cerita/)
     expect(libraryCopy.en.atCapacity).toMatch(/\.txt export keeps only the synced manuscript, not the Story deck/)
-    expect(libraryCopy.id.deleteWarning).toMatch(/volume, bab, serta entri dan hubungan di Katalog cerita ini akan dihapus permanen/)
-    expect(libraryCopy.en.deleteWarning).toMatch(/permanently deletes the story, including all volumes, chapters, deck entries, and connections/)
-    expect(exportCopy.id.savedNote).toMatch(/\.txt.*hanya berisi naskah.*tanpa catatan atau hubungan di Katalog cerita, draf yang belum tersinkron, atau salinan konflik/)
-    expect(exportCopy.en.savedNote).toMatch(/\.txt.*only the manuscript.*not Story deck notes or relationships, unsynced drafts, or conflict copies/)
+    expect(libraryCopy.id.deleteWarning).toMatch(/dihapus permanen.*volume, bab, serta entri, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita/)
+    expect(libraryCopy.en.deleteWarning).toMatch(/permanently deletes.*volumes, chapters, and Story deck entries, relationships, passage links, and saved quotes/)
+    expect(exportCopy.id.savedNote).toMatch(/\.txt.*hanya berisi naskah.*Catatan, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita tidak disertakan.*draf yang belum tersinkron dan salinan konflik/)
+    expect(exportCopy.en.savedNote).toMatch(/\.txt.*only the manuscript.*excludes Story deck notes, relationships, passage links, and saved quotes.*unsynced drafts and conflict copies/)
   })
 
   it('names the optional provider processing and the privacy link destination in each locale', () => {

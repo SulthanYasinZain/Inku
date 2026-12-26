@@ -115,8 +115,9 @@ type RoomProps = AuthProps & {
   story: StoryDetail; library: LibraryCopy; text: EditorCopy; language: Language; languageSwitch: ReactNode
 }
 
-function ChapterEditor({ sync, content, text, locked, continuation, onMeasure }: {
+function ChapterEditor({ sync, content, text, locked, continuation, request, onMeasure }: {
   continuation?: ContinuationConfig
+  request: <T>(path: string, options?: Parameters<typeof requestStoryApi>[2]) => Promise<T>
   sync: ChapterSync | null
   content: ProseDocument
   text: EditorCopy
@@ -164,7 +165,8 @@ function ChapterEditor({ sync, content, text, locked, continuation, onMeasure }:
     }
   }, [editor, onMeasure])
 
-  return editor && <ProseSurface continuation={continuation} editor={editor} text={text} locked={locked} readOnly={!sync} />
+  return editor && <ProseSurface continuation={continuation} request={request}
+    editor={editor} text={text} locked={locked} readOnly={!sync} />
 }
 
 function WritingRoom({ story, userId, access, sessionId, library, text, language, languageSwitch, onUnauthorized,
@@ -856,7 +858,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
                   aria-label={text.renameChapter} title={text.renameChapter}
                   onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>}
               </div>
-              <ChapterEditor continuation={continuation} key={open.key} sync={sync.current} content={open.chapter.content} text={text}
+              <ChapterEditor continuation={continuation} request={request} key={open.key} sync={sync.current} content={open.chapter.content} text={text}
                 locked={busy || !canEdit} onMeasure={setBytes} />
             </article>
           ) : busy ? (

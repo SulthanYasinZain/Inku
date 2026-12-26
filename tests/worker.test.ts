@@ -11,6 +11,7 @@ import {
 } from '../shared/contracts'
 import type { DeckDraft, DeckEntry, DeckLink, DeckPage } from '../shared/decks'
 import { CHAPTER_MAX_BYTES, DEFAULT_DOC, measureBytes, type ProseDocument } from '../shared/document'
+import type { DeckMention, MentionInput, MentionPage } from '../shared/mentions'
 import type { ContinuationProvider } from '../worker/ai/continue'
 import type { ApiEnv } from '../worker/api'
 import { createAuth, type AuthEnv } from '../worker/auth'
@@ -74,7 +75,9 @@ beforeAll(async () => {
   }))
   proxy = await getPlatformProxy({ configPath, persist: false, remoteBindings: false, envFiles: [] })
   env = { DB: proxy.env.DB, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret }
-  for (const file of ['0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql']) {
+  for (const file of [
+    '0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql', '0005_deck_mentions.sql',
+  ]) {
     if (file === '0003_story_cover.sql') {
       const { user, cookie } = await writer()
       legacyCookie = cookie
@@ -250,6 +253,176 @@ describe('story decks', integration, () => {
     expect(response.headers.get('Cache-Control')).toBe(noStore)
     return (await readJson<{ entry: DeckEntry }>(response)).entry
   }
+
+  describe('deck mentions', () => {
+    const plain = (text: string): ProseDocument => ({
+      type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+    })
+
+    async function mentionFixture(content = plain('Mara waited by the harbor as the tide came in.')) {
+      const f = await fixture()
+      const entry = await createEntry(f)
+      const [volume] = f.story.volumes
+      const [chapter] = volume.chapters
+      const saved = await api(`/chapters/${chapter.id}`, 'PUT', f.cookie, { version: chapter.version, content })
+      expect(saved.status).toBe(200)
+      const { version } = await readJson<ChapterSaved>(saved)
+      const input: MentionInput = {
+        volumeId: volume.id, chapterId: chapter.id, chapterVersion: version,
+        startBlock: 0, startOffset: 0, endBlock: 0, endOffset: 4,
+      }
+      const suffix = `/${entry.id}/mentions`
+      return { ...f, entry, volume, chapter, input, suffix, path: f.base + suffix }
+    }
+
+    async function createMention(f: Awaited<ReturnType<typeof mentionFixture>>, input = f.input) {
+      const response = await f.request(f.suffix, 'POST', input)
+      expect(response.status).toBe(201)
+      expect(response.headers.get('Cache-Control')).toBe(noStore)
+      return (await readJson<{ mention: DeckMention }>(response)).mention
+    }
+
+    it('captures a saved multi-block quote, deduplicates replays, and marks the original quote stale after edits', async () => {
+      const f = await mentionFixture({
+        type: 'doc', content: [{
+          type: 'paragraph', content: [
+            { type: 'text', text: 'Before 🪶Mara', marks: [{ type: 'bold' }] },
+            { type: 'hardBreak' },
+            { type: 'text', text: 'waited.', marks: [{ type: 'italic' }] },
+          ],
+        }, {
+          type: 'paragraph', content: [{ type: 'text', text: 'The tide came in.' }],
+        }],
+      })
+      const input = { ...f.input, startOffset: 7, endBlock: 1, endOffset: 8 }
+      for (const invalid of [{ ...input, quote: 'Forged' }, { ...input, startOffset: 8 }, { ...input, endOffset: 100 }]) {
+        await expectError(await f.request(f.suffix, 'POST', invalid), 400, 'VALIDATION')
+      }
+      const responses = await Promise.all([f.request(f.suffix, 'POST', input), f.request(f.suffix, 'POST', input)])
+      expect(responses.map(({ status }) => status).sort()).toEqual([200, 201])
+      const { mention } = await readJson<{ mention: DeckMention }>(responses[0])
+      expect(mention).toEqual({
+        ...input, id: expect.any(String), entryId: f.entry.id, quote: '🪶Mara\nwaited.\nThe tide',
+        volumeTitle: f.volume.title, chapterTitle: f.chapter.title, stale: false, createdAt: expect.any(Number),
+      })
+      expect(await responses[1].json()).toEqual({ mention })
+      expect(await (await f.request(f.suffix)).json()).toEqual({ mentions: [mention], nextCursor: null })
+
+      const saved = await api(`/chapters/${f.chapter.id}`, 'PUT', f.cookie, {
+        version: input.chapterVersion, content: plain('Revised passage.'), title: 'Revised chapter',
+      })
+      expect(saved.status).toBe(200)
+      await expectError(await f.request(f.suffix, 'POST', input), 409, 'VERSION_CONFLICT', {
+        currentVersion: input.chapterVersion + 1,
+      })
+      expect(await (await f.request(f.suffix)).json()).toEqual({
+        mentions: [{ ...mention, stale: true, chapterTitle: 'Revised chapter' }], nextCursor: null,
+      })
+    })
+
+    it('requires session and expected user, enforces mutation origin, and hides foreign or missing hierarchy', async () => {
+      const f = await mentionFixture()
+      const foreign = await mentionFixture()
+      const mention = await createMention(f)
+      const otherStory = await newStory(f.cookie)
+      const [otherVolume] = otherStory.volumes
+      const [otherChapter] = otherVolume.chapters
+      const methods = [
+        ['GET', '', undefined],
+        ['POST', '', f.input],
+        ['DELETE', `/${mention.id}`, undefined],
+      ] as const
+      for (const [method, path, body] of methods) {
+        await expectError(await api(f.path + path, method, undefined, body), 401, 'UNAUTHENTICATED')
+        await expectError(await api(f.path + path, method, foreign.cookie, body), 404, 'NOT_FOUND')
+        const headers = { origin, cookie: f.cookie, 'content-type': 'application/json', 'X-Inku-User': foreign.user.id }
+        await expectError(await app.request(`${origin}/api${f.path}${path}`, {
+          method, headers, body: JSON.stringify(body),
+        }, env), 401, 'UNAUTHENTICATED')
+        if (method !== 'GET') {
+          await expectError(await app.request(`${origin}/api${f.path}${path}`, {
+            method, headers: { ...headers, origin: 'https://foreign.example', 'X-Inku-User': f.user.id },
+            body: JSON.stringify(body),
+          }, env), 403, 'FORBIDDEN_ORIGIN')
+        }
+      }
+      for (const entryId of [crypto.randomUUID(), foreign.entry.id]) {
+        const path = `/${entryId}/mentions`
+        await expectError(await f.request(path), 404, 'NOT_FOUND')
+        await expectError(await f.request(path, 'POST', f.input), 404, 'NOT_FOUND')
+      }
+      await expectError(await api(`/stories/${otherStory.id}/deck${f.suffix}`, 'GET', f.cookie), 404, 'NOT_FOUND')
+      const secondVolume = await api(`/stories/${f.story.id}/volumes`, 'POST', f.cookie, {})
+      expect(secondVolume.status).toBe(201)
+      const { volume } = await readJson<{ volume: VolumeMetadata }>(secondVolume)
+      for (const input of [
+        { ...f.input, volumeId: crypto.randomUUID() },
+        { ...f.input, chapterId: crypto.randomUUID() },
+        foreign.input,
+        { ...f.input, volumeId: otherVolume.id, chapterId: otherChapter.id },
+        { ...f.input, volumeId: volume.id }, // Same story, wrong volume for the chapter.
+      ]) {
+        await expectError(await f.request(f.suffix, 'POST', input), 404, 'NOT_FOUND')
+      }
+    })
+
+    it('paginates in ID order using the last returned mention, not the lookahead', async () => {
+      const f = await mentionFixture()
+      const mentions: DeckMention[] = []
+      for (let offset = 1; offset <= 25; offset++) {
+        mentions.push(await createMention(f, { ...f.input, endOffset: offset }))
+      }
+      mentions.sort((a, b) => a.id < b.id ? -1 : 1)
+      for (const query of ['after=', 'after=bad', `after=${mentions[0].id}&after=${mentions[1].id}`]) {
+        await expectError(await f.request(`${f.suffix}?${query}`), 400, 'VALIDATION')
+      }
+      const first = await f.request(f.suffix)
+      expect(first.status).toBe(200)
+      const page = await readJson<MentionPage>(first)
+      expect(page).toEqual({ mentions: mentions.slice(0, 24), nextCursor: mentions[23].id })
+      const tail = await f.request(`${f.suffix}?after=${page.nextCursor}`)
+      expect(tail.status).toBe(200)
+      expect(await tail.json()).toEqual({ mentions: mentions.slice(24), nextCursor: null })
+    })
+
+    it('unlinks without modifying the chapter and cascades on entry, chapter, and story deletion', async () => {
+      const f = await mentionFixture()
+      const mention = await createMention(f)
+      const chapterPath = `/chapters/${f.chapter.id}`
+      const readChapter = async () => (await api(chapterPath, 'GET', f.cookie)).json()
+      const before = await readChapter()
+      const otherEntry = await createEntry(f, item)
+      await expectError(await f.request(`/${otherEntry.id}/mentions/${mention.id}`, 'DELETE'), 404, 'NOT_FOUND')
+      const unlinkPath = `${f.suffix}/${mention.id}`
+      await expectError(await f.request(unlinkPath, 'DELETE', {}), 400, 'VALIDATION')
+      expect((await f.request(unlinkPath, 'DELETE')).status).toBe(204)
+      await expectError(await f.request(unlinkPath, 'DELETE'), 404, 'NOT_FOUND')
+      expect(await (await f.request(f.suffix)).json()).toEqual({ mentions: [], nextCursor: null })
+      expect(await readChapter()).toEqual(before)
+
+      const count = () => env.DB.prepare('SELECT count(*) AS total FROM deck_mentions WHERE story_id = ?')
+        .bind(f.story.id).first<number>('total')
+      await createMention(f)
+      const other = { ...f, suffix: `/${otherEntry.id}/mentions` }
+      await createMention(other)
+      expect(await count()).toBe(2)
+      expect((await f.request(`/${f.entry.id}`, 'DELETE', { version: f.entry.version })).status).toBe(204)
+      expect(await count()).toBe(1)
+
+      // Chapter deletion is not exposed by the writing API; exercise the D1 cascade directly.
+      await env.DB.prepare('DELETE FROM chapters WHERE id = ?').bind(f.chapter.id).run()
+      expect(await count()).toBe(0)
+      const created = await api(`/volumes/${f.volume.id}/chapters`, 'POST', f.cookie, {})
+      expect(created.status).toBe(201)
+      const { chapter } = await readJson<{ chapter: ChapterMetadata }>(created)
+      const saved = await api(`/chapters/${chapter.id}`, 'PUT', f.cookie, { version: chapter.version, content: plain('Mara') })
+      expect(saved.status).toBe(200)
+      await createMention(other, { ...f.input, chapterId: chapter.id, chapterVersion: chapter.version + 1 })
+      expect(await count()).toBe(1)
+      expect((await stories(`/${f.story.id}`, 'DELETE', f.cookie)).status).toBe(204)
+      expect(await count()).toBe(0)
+    })
+  })
 
   it('creates, reads, updates and deletes a versioned entry without changing the writing API', async () => {
     const f = await fixture()

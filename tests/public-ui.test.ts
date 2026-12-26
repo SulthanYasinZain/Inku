@@ -53,18 +53,37 @@ describe('public privacy route', () => {
       'doesn’t send story notes or their relationships as AI input',
       'If you write any of that material into your manuscript, it may be included in an excerpt.',
       'The manuscript export doesn’t include separate story notes or their relationships.',
-      'also removes its volumes, chapters, story notes, and their relationships from active cloud storage',
-      'Deleting an individual note also removes the relationships connected to it.',
+      'also removes its volumes, chapters, story notes, their relationships, passage links, and saved quotes from active cloud storage',
+      'Deleting an individual note also removes the relationships and passage links connected to it.',
     ]],
     ['id', [
       'catatan tokoh, benda, dan lokasi yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1',
       'tidak mengirim catatan cerita atau hubungan antarcatatan sebagai masukan AI',
       'Jika kamu memasukkan isinya ke naskah, isi tersebut bisa ikut terkirim sebagai bagian dari cuplikan.',
       'Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
-      'juga menghapus volume, bab, catatan cerita, dan hubungan antarcatatannya dari penyimpanan cloud aktif',
-      'Menghapus satu catatan juga menghapus hubungan yang terhubung ke catatan itu.',
+      'juga menghapus volume, bab, catatan cerita, hubungan antarcatatannya, tautan ke teks bab, dan kutipan tersimpan dari penyimpanan cloud aktif',
+      'Menghapus satu catatan juga menghapus hubungan dan tautan yang terhubung ke catatan itu.',
     ]],
   ] as const)('discloses deck storage, AI, export, and deletion in %s', (language, disclosures) => {
+    const page = renderRoute('/privacy', language)
+
+    for (const disclosure of disclosures) expect(page).toContain(disclosure)
+  })
+
+  it.each([
+    ['en', [
+      'link selected chapter text to a Story deck entry, Inku saves the original quote separately in Cloudflare D1',
+      'even if you edit or remove the text from the manuscript, until you unlink it or delete the entry or story',
+      'Stored passage links and quotes aren’t sent to AI either. Text still in a chapter may be included in a manuscript excerpt.',
+      '.txt export also excludes stored passage links and quotes from the Story deck',
+    ]],
+    ['id', [
+      'menautkan teks pilihan dari bab ke entri Katalog cerita, Inku menyimpan kutipan aslinya secara terpisah di Cloudflare D1',
+      'meski teksnya kamu ubah atau hapus dari naskah, sampai kamu melepas tautannya atau menghapus entri atau ceritanya',
+      'Tautan ke teks bab dan kutipan yang disimpan di Katalog cerita juga tidak dikirim ke AI. Teks yang masih ada di bab bisa ikut terkirim sebagai bagian dari cuplikan naskah.',
+      'Ekspor .txt juga tidak menyertakan tautan ke teks bab atau kutipan yang disimpan di Katalog cerita.',
+    ]],
+  ] as const)('discloses how linked passage snapshots are handled in %s', (language, disclosures) => {
     const page = renderRoute('/privacy', language)
 
     for (const disclosure of disclosures) expect(page).toContain(disclosure)
