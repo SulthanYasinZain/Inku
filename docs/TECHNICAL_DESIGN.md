@@ -207,6 +207,10 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
 
+### M33 - Timeline foundation (local)
+
+`shared/timeline.ts` defines writer-created timeline events anchored to stable chapter IDs and prose offsets. Events are ordered by volume/chapter structure and stable anchors, with stale source status kept visible. It does not infer dates, extract events, establish canon, call AI, or write D1.
+
 ## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.
