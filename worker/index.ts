@@ -5,6 +5,7 @@ import { apiError, type ApiEnv } from './api'
 import approveSuggestion from './approveSuggestion'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
+import chapterSummaries from './chapterSummaries'
 import deckLinks from './deckLinks'
 import deckMentions from './deckMentions'
 import decks from './decks'
@@ -38,6 +39,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.route('/', decks)
   app.route('/', deckLinks)
   app.route('/', deckMentions)
+  app.route('/', chapterSummaries)
   app.route('/', continuationRoutes(provider))
   app.route('/', extractionRoutes)
 

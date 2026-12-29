@@ -30,7 +30,7 @@ const extractApi = '/api/ai/extract'
 // the same 30s budget as continuation instead of the routine 15s.
 function isKnowledgePost(path: string, method?: string) {
   return method === 'POST' && (path === continueApi || path === extractApi
-    || path.endsWith('/deck/approve'))
+    || path.endsWith('/deck/approve') || /^\/api\/chapters\/[^/]+\/summary$/.test(path))
 }
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
 const volumeApi = (id: string) => `/api/volumes/${encodeURIComponent(id)}`
@@ -43,8 +43,9 @@ const deckCopy = {
 
 // Chapter tools mount lazily inside the outline so opening a chapter never
 // loads them, and the workspace timeout/session guards above still govern
-// every request. Entity review is the only chapter tool here; extraction
-// happens only from its explicit consent click, never on mount.
+// every request. Entity review and the chapter summary editor live here;
+// extraction and AI drafting happen only from explicit consent clicks,
+// never on mount.
 const toolsCopy = {
   en: {
     title: 'Chapter tools', loading: 'Loading chapter tools…',
@@ -63,18 +64,29 @@ function LazyChapterTools({ language, config, request, locked }: {
   locked: boolean
 }) {
   const [entityModule, setEntityModule] = useState<typeof import('../decks/EntityReview')>()
+  const [summaryModule, setSummaryModule] = useState<typeof import('../decks/SummaryEditor')>()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const text = toolsCopy[language]
   useEffect(() => {
     let current = true
-    void import('../decks/EntityReview').then(
-      (loaded) => { if (current) setEntityModule(loaded) },
+    void Promise.all([import('../decks/EntityReview'), import('../decks/SummaryEditor')]).then(
+      ([entity, summary]) => {
+        if (current) {
+          setEntityModule(entity)
+          setSummaryModule(summary)
+        }
+      },
       () => { if (current) setFailed(true) },
     )
     return () => { current = false }
   }, [attempt])
-  if (entityModule) return <entityModule.EntityReview config={config} request={request} locked={locked} />
+  if (entityModule && summaryModule) return (
+    <>
+      <entityModule.EntityReview config={config} request={request} locked={locked} />
+      <summaryModule.SummaryEditor kind="chapter" config={config} request={request} locked={locked} />
+    </>
+  )
   return (
     <div>
       <p className={detailClass} role={failed ? 'alert' : 'status'}>{failed ? text.failed : text.loading}</p>
