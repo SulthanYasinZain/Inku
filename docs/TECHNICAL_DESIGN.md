@@ -195,6 +195,10 @@ The retrieval adapter in `worker/ai/retrievalContext.ts` is the safe boundary fo
 
 `shared/storySearch.ts` provides deterministic search over owner-scoped deck entries, saved chapter/volume summaries, and passage labels supplied by a caller. It excludes stale records, preserves stable IDs and versions, ranks exact phrases and token overlap, and returns bounded snippets. It does not read D1 by itself, call AI, or expose another writer’s records; a future route must enforce ownership before composing records.
 
+### M30 - Bilingual polish (local)
+
+Knowledge and search surfaces keep parallel Indonesian/English catalogs, explicit writer-control disclosures, and accessible localized labels. Regression tests reject missing locale keys, blank copy, and accidental English control strings in Indonesian.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
