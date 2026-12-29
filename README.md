@@ -54,6 +54,47 @@ After deploying, check that `/api/auth/ok` returns `200` and that
 `/api/auth-config` returns `{"googleConfigured":true}`. These checks confirm
 the Worker is configured, not that Google has accepted the OAuth settings.
 
+
+## Milestones
+
+### V1 — shipped (M1–M14)
+
+- **M1–M5:** rewrite scaffold, Cloudflare/D1/Better Auth foundation, Google sign-in, private library, bookshelf, volumes, chapters, and Tiptap editor.
+- **M6–M9:** autosave, IndexedDB recovery, cross-tab editing locks, conflict recovery, manuscript export, and chapter-size safeguards.
+- **M10–M12:** bounded story context, grounded Gemma inference, quotas, bilingual continuation review, citations, acceptance, rejection, and undo.
+- **M13–M14:** privacy/accessibility polish, OAuth hardening, synthetic evaluation, and the 2024-versus-2026 case study.
+
+### V2 — released (M15–M32)
+
+- **M15–M19:** story deck foundation; character, item, and location entries; relationships; server-derived passage links; stale-source detection.
+- **M20–M21:** evidence-backed entity extraction and explicit writer-approved deck suggestions with duplicate protection.
+- **M22–M23:** versioned chapter and volume summaries with reviewable AI drafts and stale-source checks.
+- **M24–M26:** retrieval feasibility benchmark, bounded retrieval seam, stable source IDs, no-match abstention, and safe Continue V2 adapter.
+- **M27–M29:** conservative continuity review, plot-thread tracking, and deterministic story search.
+- **M30–M31:** bilingual knowledge-surface polish, synthetic quality gates, and retrieval optimization decision.
+- **M32:** V2 release verification and documentation.
+
+### V3 — upcoming (M33–M44)
+
+- **M33:** timeline event foundation.
+- **M34:** writer-approved event extraction.
+- **M35:** timeline workspace.
+- **M36:** timeline continuity checks.
+- **M37:** relationship graph foundation.
+- **M38:** bilingual relationship graph workspace.
+- **M39:** relationship consistency review.
+- **M40:** chapter version history.
+- **M41:** readable version comparison.
+- **M42:** explicit restore workflow.
+- **M43:** expanded EPUB, DOCX, and/or PDF export.
+- **M44:** V3 evaluation, case study, and release.
+
+V3 is not started. Each milestone is intended to be implemented, tested, committed, pushed, and production-verified separately.
+
+### V4 — future outlook
+
+V4 will remain unstarted until V3 is complete. Possible future directions include separately authorized embedding/Vectorize retrieval if it passes the M31 quality and cost gates, collaboration, advanced worldbuilding, relationship visualization improvements, style and cliché analysis, richer timelines, and additional publishing formats. These are ideas, not committed scope.
+
 ## History
 
 - **2026 rewrite** — Repo owner Muhammad Sulthan Yasin Zain rewrote Inku from scratch.
