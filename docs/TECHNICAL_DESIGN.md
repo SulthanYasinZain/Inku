@@ -211,6 +211,10 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 `shared/timeline.ts` defines writer-created timeline events anchored to stable chapter IDs and prose offsets. Events are ordered by volume/chapter structure and stable anchors, with stale source status kept visible. It does not infer dates, extract events, establish canon, call AI, or write D1.
 
+### M34 - Writer-approved event extraction (local)
+
+`shared/timelineExtraction.ts` defines a strict candidate contract for future event suggestions. Model quotes are never trusted: evidence must be resolved from a saved passage by stable ID before a writer can approve an event. No event is created automatically, and malformed, stale, or unsupported suggestions remain reviewable rather than becoming canon.
+
 ## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.
