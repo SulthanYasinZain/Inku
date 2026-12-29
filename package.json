@@ -8,6 +8,7 @@
     "typecheck": "npm run cf:types && tsc -b",
     "test": "vitest run",
     "eval:local": "vitest run tests/evaluation.test.ts",
+    "eval:retrieval": "vitest run tests/retrieval.test.ts",
     "verify": "npm run test && npm run build",
     "deploy": "npm run verify && wrangler deploy",
     "cf:types": "wrangler types --strict-vars false",
