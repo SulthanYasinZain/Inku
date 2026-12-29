@@ -1,0 +1,5 @@
+import { describe, expect, it } from 'vitest'
+import { evaluateV2 } from '../evaluation/v2'
+
+const safe={retrievalRecallAt3:0.9,retrievalControlFalsePositiveRate:0.1,englishCases:4,indonesianCases:4,bilingualPass:true,staleSafetyPass:true,writerControlPass:true}
+describe('M31 V2 evaluation gate',()=>{it('holds the release when the retrieval baseline is weak',()=>{const r=evaluateV2({...safe,retrievalRecallAt3:0.6,retrievalControlFalsePositiveRate:0.67});expect(r.qualityGate).toBe('hold');expect(r.reasons).toEqual(['retrieval recall@3 is below 0.80','control false-positive rate is above 0.33'])});it('requires all safety and bilingual gates',()=>{const r=evaluateV2({...safe,bilingualPass:false,staleSafetyPass:false,writerControlPass:false});expect(r.qualityGate).toBe('hold');expect(r.reasons).toHaveLength(3)});it('passes only when every threshold is met',()=>{expect(evaluateV2(safe)).toMatchObject({qualityGate:'pass',reasons:[]})});it('keeps language counts visible in the report',()=>{const r=evaluateV2(safe);expect(r.englishCases).toBe(4);expect(r.indonesianCases).toBe(4)})})

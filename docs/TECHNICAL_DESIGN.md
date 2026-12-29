@@ -199,6 +199,10 @@ The retrieval adapter in `worker/ai/retrievalContext.ts` is the safe boundary fo
 
 Knowledge and search surfaces keep parallel Indonesian/English catalogs, explicit writer-control disclosures, and accessible localized labels. Regression tests reject missing locale keys, blank copy, and accidental English control strings in Indonesian.
 
+### M31 - Evaluation and optimization (local)
+
+The M31 gate reports synthetic retrieval recall, control false positives, English/Indonesian coverage, stale-source safety, and writer-control safety. It holds rather than releases when thresholds fail. The current lexical baseline remains on hold at recall@3 0.60 and control false-positive rate 0.67; no live inference, embeddings, or production quality claim is made.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
