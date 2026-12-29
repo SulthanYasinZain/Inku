@@ -25,6 +25,13 @@ import type { ContinuationConfig } from './ContinuationReview'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
 
 const continueApi = '/api/ai/continue'
+const extractApi = '/api/ai/extract'
+// Knowledge POSTs wait on a model call (or the quota behind it), so they get
+// the same 30s budget as continuation instead of the routine 15s.
+function isKnowledgePost(path: string, method?: string) {
+  return method === 'POST' && (path === continueApi || path === extractApi
+    || path.endsWith('/deck/approve'))
+}
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
 const volumeApi = (id: string) => `/api/volumes/${encodeURIComponent(id)}`
 const quietText = `${quietClass} px-2 text-sm`
@@ -33,6 +40,51 @@ const deckCopy = {
   en: { title: 'Story deck', loading: 'Opening the story deck…', failed: 'Could not open the story deck.', unavailable: 'Story deck unavailable.' },
   id: { title: 'Katalog cerita', loading: 'Membuka katalog cerita…', failed: 'Katalog cerita tidak dapat dibuka.', unavailable: 'Katalog cerita tidak tersedia.' },
 } as const
+
+// Chapter tools mount lazily inside the outline so opening a chapter never
+// loads them, and the workspace timeout/session guards above still govern
+// every request. Entity review is the only chapter tool here; extraction
+// happens only from its explicit consent click, never on mount.
+const toolsCopy = {
+  en: {
+    title: 'Chapter tools', loading: 'Loading chapter tools…',
+    failed: 'Could not load chapter tools.', unavailable: 'Chapter tools are unavailable while this chapter cannot be edited.',
+  },
+  id: {
+    title: 'Alat bab', loading: 'Memuat alat bab…',
+    failed: 'Alat bab tidak dapat dimuat.', unavailable: 'Alat bab tidak tersedia saat bab ini tidak dapat disunting.',
+  },
+} as const
+
+function LazyChapterTools({ language, config, request, locked }: {
+  language: Language
+  config: ContinuationConfig
+  request: <T>(path: string, options?: Parameters<typeof requestStoryApi>[2]) => Promise<T>
+  locked: boolean
+}) {
+  const [entityModule, setEntityModule] = useState<typeof import('../decks/EntityReview')>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const text = toolsCopy[language]
+  useEffect(() => {
+    let current = true
+    void import('../decks/EntityReview').then(
+      (loaded) => { if (current) setEntityModule(loaded) },
+      () => { if (current) setFailed(true) },
+    )
+    return () => { current = false }
+  }, [attempt])
+  if (entityModule) return <entityModule.EntityReview config={config} request={request} locked={locked} />
+  return (
+    <div>
+      <p className={detailClass} role={failed ? 'alert' : 'status'}>{failed ? text.failed : text.loading}</p>
+      {failed && <button type="button" className={quietText} onClick={() => {
+        setFailed(false)
+        setAttempt((value) => value + 1)
+      }}>{libraryCopy[language].retry}</button>}
+    </div>
+  )
+}
 
 function LazyDeck({ language, storyId, request, trigger, onClose, onAccessLost }: {
   language: Language
@@ -182,6 +234,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const [dialog, setDialog] = useState<Dialog>()
   const [deckOpen, setDeckOpen] = useState<string>()
   const [deckDenied, setDeckDenied] = useState<string>()
+  const [toolsExpanded, setToolsExpanded] = useState(false)
   const deckTrigger = useRef<HTMLButtonElement>(null)
   const deckScope = JSON.stringify([story.id, userId, sessionId])
   const showDeck = access === 'active' && deckOpen === deckScope && deckDenied !== deckScope
@@ -198,6 +251,9 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const focusChapter = useRef(false)
   const chapterHeading = useRef<HTMLHeadingElement>(null)
   const active = open?.chapter
+  // Remounting the chapter tools per chapter/session aborts their in-flight
+  // work on switch; the editor and outline themselves are never remounted.
+  const toolsScope = JSON.stringify([story.id, active?.id ?? '', userId, sessionId])
   const busy = activity !== undefined
   const dirty = syncState?.dirty ?? false
   const saveIssue = syncState?.issue
@@ -226,6 +282,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   useLayoutEffect(() => {
     setDeckOpen(undefined)
     setDeckDenied(undefined)
+    setToolsExpanded(false)
   }, [deckScope, access])
 
   const closeDeck = useCallback(() => {
@@ -241,7 +298,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     const mount = lifetime.current
     const session = auth.current
     if (!mount || mount.signal.aborted || session.access !== 'active') throw new StoryApiError(401)
-    const timeout = path === continueApi && options.method === 'POST' ? 30_000 : 15_000
+    const timeout = isKnowledgePost(path, options.method) ? 30_000 : 15_000
     const signal = AbortSignal.any([mount.signal, AbortSignal.timeout(timeout), ...(options.signal ? [options.signal] : [])])
     try {
       return await requestStoryApi<T>(path, () => {
@@ -465,6 +522,12 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     function keydown(event: KeyboardEvent) {
       if (event.key.toLowerCase() !== 's' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
       if (showDeck) {
+        event.preventDefault()
+        return
+      }
+      // Ctrl/Cmd+S inside the chapter tools (their dialogs included) belongs
+      // to those dialogs, never to a chapter flush behind them.
+      if (event.target instanceof Element && event.target.closest('[data-chapter-tools]')) {
         event.preventDefault()
         return
       }
@@ -755,6 +818,25 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
                   {deckCopy[language].title}
                 </button>
               </div>)}
+            {access === 'active' && (
+              <div>
+                <button type="button" className={quietText} aria-expanded={toolsExpanded} aria-controls="chapter-tools"
+                  onClick={() => setToolsExpanded((value) => !value)}>
+                  <svg aria-hidden="true" className="mr-2 shrink-0" width="16" height="16" viewBox="0 0 20 20"
+                    fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M11.5 3.5 13 7.2l3.7 1.5-3.7 1.5L11.5 14l-1.5-3.8L6.3 8.7 10 7.2l1.5-3.7ZM4 15.5h12" />
+                  </svg>
+                  {toolsCopy[language].title}
+                </button>
+                {toolsExpanded && (
+                  <div id="chapter-tools" data-chapter-tools className="px-2 py-1">
+                    {continuation ? <LazyChapterTools key={toolsScope} language={language} config={continuation}
+                      request={request} locked={busy || !canEdit} />
+                      : <p className={detailClass} role="status">{toolsCopy[language].unavailable}</p>}
+                  </div>
+                )}
+              </div>
+            )}
             <button type="button" className={`${quietText} mt-1`} disabled={busy}
               onClick={() => requestNavigation({ kind: 'volume' })}>
               <span aria-hidden="true" className="mr-2 text-base">+</span>{text.addVolume}

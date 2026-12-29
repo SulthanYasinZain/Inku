@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { continuationRoutes, type ContinuationProvider } from './ai/continue'
 import extractionRoutes from './ai/extraction'
 import { apiError, type ApiEnv } from './api'
+import approveSuggestion from './approveSuggestion'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
 import deckLinks from './deckLinks'
@@ -31,6 +32,9 @@ export function createApp(provider?: ContinuationProvider) {
   app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
   app.route('/', stories)
   app.route('/', chapters)
+  // Approve stays ahead of the generic deck entry routes so its literal
+  // segment is never read as an entry id.
+  app.route('/', approveSuggestion)
   app.route('/', decks)
   app.route('/', deckLinks)
   app.route('/', deckMentions)
