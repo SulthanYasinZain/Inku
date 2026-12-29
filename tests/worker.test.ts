@@ -16,6 +16,7 @@ import type { ContinuationProvider } from '../worker/ai/continue'
 import type { ApiEnv } from '../worker/api'
 import { createAuth, type AuthEnv } from '../worker/auth'
 import app, { createApp } from '../worker/index'
+import { gemmaResult, knowledgeFixture } from './knowledgeFixture'
 
 const origin = 'http://localhost:5173'
 const secret = 'test-fixture-only-not-for-deployment'
@@ -77,6 +78,9 @@ beforeAll(async () => {
   env = { DB: proxy.env.DB, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret }
   for (const file of [
     '0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql', '0005_deck_mentions.sql',
+    // Disposable local fixture only: M20-23 migrations stay unapplied remotely
+    // until separate approval; they are never part of a deploy step here.
+    '0006_chapter_summaries.sql', '0007_volume_summaries.sql',
   ]) {
     if (file === '0003_story_cover.sql') {
       const { user, cookie } = await writer()
@@ -1647,6 +1651,195 @@ describe('continuation', integration, () => {
         await env.DB.prepare('DROP TRIGGER reject_global').run()
       }
     })
+  })
+})
+
+describe('knowledge integration (M20-M23, local only)', integration, () => {
+  // Registration smoke tests for the default app: an unregistered path would
+  // answer 404 even unauthenticated, so 401/403/503 responses below prove the
+  // routes are mounted. Inference always uses fake bindings; nothing here
+  // calls a live model.
+  const doc = (text: string): ProseDocument => ({
+    type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+  })
+
+  async function storyFixture() {
+    const owner = await writer()
+    const story = await readStory(await stories('', 'POST', owner.cookie, {}))
+    const [volume] = story.volumes
+    const [chapter] = volume.chapters
+    return { ...owner, story, volume, chapter }
+  }
+
+  it('gates extraction before any model call and rejects forged enablement', async () => {
+    const f = await storyFixture()
+    const body = {
+      storyId: f.story.id, volumeId: f.volume.id, chapterId: f.chapter.id,
+      chapterVersion: f.chapter.version, language: 'en',
+    }
+    const headers = { origin, 'content-type': 'application/json' }
+    // Unauthenticated and wrong-Origin requests never reach inference.
+    await expectError(await app.request(origin + '/api/ai/extract', {
+      method: 'POST', headers, body: JSON.stringify(body),
+    }, env), 401, 'UNAUTHENTICATED')
+    await expectError(await app.request(origin + '/api/ai/extract', {
+      method: 'POST', headers: { ...headers, origin: 'https://foreign.example', cookie: f.cookie },
+      body: JSON.stringify(body),
+    }, env), 403, 'FORBIDDEN_ORIGIN')
+    await expectError(await api('/ai/extract', 'POST', f.cookie, body), 503, 'DEPENDENCY_UNAVAILABLE')
+
+    // Even with fake AI bindings present, localhost and a missing opt-in fail
+    // closed, and request headers cannot change that.
+    const run = vi.fn().mockResolvedValue(gemmaResult({ candidates: [] }))
+    const limit = vi.fn().mockResolvedValue({ success: true })
+    const localBindings = { ...env, AI: { run } as unknown as Env['AI'], AI_RATE: { limit } }
+    await expectError(await api('/ai/extract', 'POST', f.cookie, body, localBindings), 503, 'DEPENDENCY_UNAVAILABLE')
+    const httpsOrigin = 'https://knowledge.example.test'
+    const httpsOwner = await writer(undefined, { ...env, BETTER_AUTH_URL: httpsOrigin })
+    const httpsStory = await readStory(await api('/stories', 'POST', httpsOwner.cookie, {}, { ...env, BETTER_AUTH_URL: httpsOrigin }))
+    const [httpsVolume] = httpsStory.volumes
+    const [httpsChapter] = httpsVolume.chapters
+    const httpsBindings = { ...localBindings, BETTER_AUTH_URL: httpsOrigin }
+    await expectError(await app.request(httpsOrigin + '/api/ai/extract', {
+      method: 'POST',
+      headers: {
+        origin: httpsOrigin, cookie: httpsOwner.cookie, 'content-type': 'application/json',
+        'X-Inku-User': httpsOwner.user.id, 'AI-Enabled': 'true', 'X-Inku-Fixture': 'true',
+      },
+      body: JSON.stringify({
+        storyId: httpsStory.id, volumeId: httpsVolume.id, chapterId: httpsChapter.id,
+        chapterVersion: httpsChapter.version, language: 'en',
+      }),
+    }, httpsBindings), 503, 'DEPENDENCY_UNAVAILABLE')
+    expect(run).not.toHaveBeenCalled()
+    expect(limit).not.toHaveBeenCalled()
+  })
+
+  it('extracts through fake bindings for the owner and hides foreign scope', async () => {
+    const f = await knowledgeFixture({ migrations: ['0006_chapter_summaries.sql', '0007_volume_summaries.sql'] })
+    try {
+      const [volume] = f.story.volumes
+      const [chapter] = volume.chapters
+      const saved = await f.api('/chapters/' + chapter.id, 'PUT', {
+        version: chapter.version, content: doc('Mara waited by the harbor.'),
+      })
+      expect(saved.status).toBe(200)
+      f.run.mockResolvedValue(gemmaResult({
+        candidates: [{ kind: 'character', name: 'Mara', summary: 'Waits by the harbor.', passageId: 'p1' }],
+      }))
+      const extracted = await f.api('/ai/extract', 'POST', {
+        storyId: f.story.id, volumeId: volume.id, chapterId: chapter.id,
+        chapterVersion: chapter.version + 1, language: 'en',
+      })
+      expect(extracted.status).toBe(200)
+      expect(await extracted.json()).toEqual({
+        version: chapter.version + 1, partialContext: false,
+        candidates: [{ kind: 'character', name: 'Mara', summary: 'Waits by the harbor.', quote: 'Mara waited by the harbor.' }],
+      })
+      expect(f.run).toHaveBeenCalledOnce()
+      expect(f.run.mock.calls[0][0]).toBe('@cf/google/gemma-4-26b-a4b-it')
+
+      const other = await f.anotherUser()
+      const [otherVolume] = other.story.volumes
+      const [otherChapter] = otherVolume.chapters
+      f.run.mockClear()
+      await expectError(await f.api('/ai/extract', 'POST', {
+        storyId: other.story.id, volumeId: otherVolume.id, chapterId: otherChapter.id,
+        chapterVersion: otherChapter.version, language: 'en',
+      }), 404, 'NOT_FOUND')
+      expect(f.run).not.toHaveBeenCalled()
+    } finally {
+      await f.dispose()
+    }
+  })
+
+  it('approves a suggestion once through the default app and deduplicates by name', async () => {
+    const f = await storyFixture()
+    const foreign = await storyFixture()
+    const draft: DeckDraft = { kind: 'character', name: 'Mara', summary: 'A cartographer', details: {} }
+    const body = { chapterId: f.chapter.id, chapterVersion: f.chapter.version, draft }
+    const path = '/stories/' + f.story.id + '/deck/approve'
+    await expectError(await api(path, 'POST', undefined, body), 401, 'UNAUTHENTICATED')
+
+    const created = await api(path, 'POST', f.cookie, body)
+    expect(created.status).toBe(201)
+    const { entry } = await readJson<{ entry: DeckEntry }>(created)
+    expect(entry).toMatchObject({ ...draft, storyId: f.story.id, version: 1 })
+
+    const duplicate = await api(path, 'POST', f.cookie, { ...body, draft: { ...draft, summary: 'Other' } })
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ duplicate: entry })
+
+    await expectError(await api(path, 'POST', foreign.cookie, body), 404, 'NOT_FOUND')
+    await expectError(await api('/stories/' + foreign.story.id + '/deck/approve', 'POST', f.cookie, {
+      ...body, chapterId: foreign.chapter.id, chapterVersion: foreign.chapter.version,
+    }), 404, 'NOT_FOUND')
+  })
+
+  it('reads, saves and stales a chapter summary without inference', async () => {
+    const f = await storyFixture()
+    const foreign = await storyFixture()
+    const path = '/chapters/' + f.chapter.id + '/summary'
+    await expectError(await api(path, 'GET', undefined), 401, 'UNAUTHENTICATED')
+    await expectError(await api(path, 'GET', foreign.cookie), 404, 'NOT_FOUND')
+
+    const empty = await api(path, 'GET', f.cookie)
+    expect(empty.status).toBe(200)
+    expect(await empty.json()).toEqual({
+      version: 0, text: '', source: String(f.chapter.version), stale: false, included: 1, total: 1,
+    })
+
+    const saved = await api(path, 'PUT', f.cookie, {
+      version: 0, source: String(f.chapter.version), text: 'Mara waits by the harbor.',
+    })
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toEqual({
+      version: 1, text: 'Mara waits by the harbor.', source: String(f.chapter.version),
+      stale: false, included: 1, total: 1,
+    })
+
+    // Generation is gated like continuation: with inference disabled locally
+    // it answers 503 and persists nothing.
+    await expectError(await api(path, 'POST', f.cookie, {
+      version: 1, source: String(f.chapter.version), language: 'en',
+    }), 503, 'DEPENDENCY_UNAVAILABLE')
+    expect(await (await api(path, 'GET', f.cookie)).json()).toMatchObject({ version: 1, text: 'Mara waits by the harbor.' })
+
+    const bumped = await api('/chapters/' + f.chapter.id, 'PUT', f.cookie, {
+      version: f.chapter.version, content: doc('Mara left the harbor at dawn.'),
+    })
+    expect(bumped.status).toBe(200)
+    expect(await (await api(path, 'GET', f.cookie)).json()).toEqual({
+      version: 1, text: 'Mara waits by the harbor.', source: String(f.chapter.version + 1),
+      stale: true, included: 1, total: 1,
+    })
+  })
+
+  it('reads and saves a volume summary scoped to its owner', async () => {
+    const f = await storyFixture()
+    const foreign = await storyFixture()
+    const path = '/volumes/' + f.volume.id + '/summary'
+    await expectError(await api(path, 'GET', undefined), 401, 'UNAUTHENTICATED')
+    await expectError(await api(path, 'GET', foreign.cookie), 404, 'NOT_FOUND')
+
+    const empty = await api(path, 'GET', f.cookie)
+    expect(empty.status).toBe(200)
+    const state = await readJson<{ version: number; source: string; included: number; total: number }>(empty)
+    expect(state).toMatchObject({ version: 0, text: '', included: 0, total: 1 })
+
+    const saved = await api(path, 'PUT', f.cookie, {
+      version: state.version, source: state.source, text: 'Opening volume: Mara waits.',
+    })
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ version: 1, text: 'Opening volume: Mara waits.', stale: false })
+    await expectError(await api(path, 'PUT', f.cookie, {
+      version: state.version, source: state.source, text: 'Stale overwrite.',
+    }), 409, 'VERSION_CONFLICT', { currentVersion: 1 })
+    // Generation from the current fingerprint is gated like chapter summaries.
+    const current = await readJson<{ version: number; source: string }>(await api(path, 'GET', f.cookie))
+    await expectError(await api(path, 'POST', f.cookie, {
+      version: current.version, source: current.source, language: 'en',
+    }), 503, 'DEPENDENCY_UNAVAILABLE')
   })
 })
 
