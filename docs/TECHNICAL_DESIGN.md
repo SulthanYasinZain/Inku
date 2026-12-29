@@ -187,6 +187,10 @@ The retrieval adapter in `worker/ai/retrievalContext.ts` is the safe boundary fo
 
 `shared/continuity.ts` provides review-only deterministic checks over writer-supplied facts. It reports stale supporting sources, explicit conflicting terms, and unverified expected terms with local evidence. Missing terms are prompts, never proof; the checker does not establish canon, modify prose, call AI, or write D1.
 
+### M28 - Plot-thread tracker (local)
+
+`shared/plotThreads.ts` provides a deterministic, review-only tracker for writer-defined opening and resolution terms across saved chapters. It reports open, resolved, unmentioned, and stale-source states with local evidence. It does not infer plot, establish canon, edit prose, call AI, or write D1.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
