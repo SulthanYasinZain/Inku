@@ -179,6 +179,10 @@ M25 adds a retrieval-ready local seam, not a Vectorize index or production embed
 
 The current implementation is intentionally lexical and transparent, using M24’s benchmark as its baseline. It is suitable for deterministic tests and a later embedding adapter, but it is not semantic retrieval. M26 can connect this selector to continuation only after an authorized embedding/provider decision.
 
+### M26 - Help me continue V2 (local seam)
+
+The retrieval adapter in `worker/ai/retrievalContext.ts` is the safe boundary for a future continuation integration. It accepts only owner-checked, current writer-approved sources, removes stale sources, preserves stable IDs and versions, abstains on no matches, and retains the 19,200-byte budget. It does not change the live continuation route, call AI, or read D1; M27 must add source loading and citation mapping only after an authorized design and synthetic evaluation.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
