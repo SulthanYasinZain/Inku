@@ -172,6 +172,13 @@ All four routes use the same exact-Origin, streamed-body, persisted-session and 
 
 The editor outline gains a responsive, bilingual collapsible **Chapter tools / Alat bab** section that lazily mounts entity review and the chapter/volume summary editors with the workspace's authenticated request, the existing ContinuationConfig and the editor's locked state. Switching chapter or session unmounts them (aborting in-flight work) without remounting the editor or outline, Ctrl/Cmd+S inside the tools never flushes the chapter, and generation always starts from the synced saved chapter via ChapterSync.
 
+
+### M25 — Bounded context engine V2 (local)
+
+M25 adds a retrieval-ready local seam, not a Vectorize index or production embedding binding. The shared retrieval module selects only non-stale writer-approved sources with stable IDs and versions, ranks them deterministically, and enforces the existing 19,200-byte serialized context ceiling. Unmatched queries return no sources; stale sources are excluded rather than silently retargeted.
+
+The current implementation is intentionally lexical and transparent, using M24’s benchmark as its baseline. It is suitable for deterministic tests and a later embedding adapter, but it is not semantic retrieval. M26 can connect this selector to continuation only after an authorized embedding/provider decision.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
