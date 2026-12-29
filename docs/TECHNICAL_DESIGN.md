@@ -49,6 +49,8 @@ Routes:
 - POST /api/volumes/:id/chapters; POST /api/volumes/:id/chapters/recover; GET, PUT /api/chapters/:id
 - GET /api/stories/:id/export (up to four saved chapters per page)
 - POST /api/ai/continue (signed-in; inference requires explicit server-side opt-in)
+- POST /api/ai/extract; POST /api/stories/:id/deck/approve (M20-21, local only; see below)
+- GET, PUT, POST /api/chapters/:id/summary; GET, PUT, POST /api/volumes/:id/summary (M22-23, local only)
 
 Read the ordered outline (including counts and chapter versions) from GET /api/stories/:id; it never includes content. Volume and chapter creation are separate append operations. The workspace creates the first chapter after creating a volume; if the second request fails, it keeps the volume and offers Add chapter again.
 
@@ -157,9 +159,22 @@ The owner-scoped `GET` and `POST /api/stories/:storyId/deck/:entryId/mentions` l
 
 Stored passage links and quotes are excluded from manuscript `.txt` exports and AI input, like other deck data. Prose still in the chapter remains eligible for export and bounded AI excerpts as before.
 
-### Proposed V2 milestones (M20–32)
+### M20-23 - Knowledge features (local only, not deployed)
 
-20 extraction; 21 approval and deduplication; 22 chapter summaries; 23 volume summaries; 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
+M20-23 are implemented locally only and are **not deployed**. No live inference was used to build or verify them: AI tests run against fake bindings (stubbed AI.run / AI_RATE.limit) on disposable local D1, and migrations 0006/0007 are wired only into those local test fixtures. **Separate approval is explicitly required before any later push**: Workers Builds auto-deploys pushes to main, so before pushing this work, apply migrations/0006_chapter_summaries.sql and then migrations/0007_volume_summaries.sql - in that order - to the target D1 database. Deploying the code before (or between) those migrations leaves the summary routes without their tables.
+
+All four routes use the same exact-Origin, streamed-body, persisted-session and X-Inku-User mutation middleware as the rest of the API, plus the shared knowledge gate in worker/ai/knowledge.ts, which mirrors M10-11: AI_ENABLED must be the exact string "true", the configured origin must be exact HTTPS on a non-local hostname matching the request origin, then the AI_RATE burst guard, then the atomic D1 daily quota (10/account, 100/global), then exactly one structured Gemma call (512-token cap, 20s abort). Headers, queries or payloads can never opt in or bypass quota, and every route rechecks ownership and source versions after any awaited model call. In the editor, knowledge POSTs use the 30s request timeout (never the routine 15s).
+
+- **M20 - Extraction.** POST /api/ai/extract accepts only {storyId, volumeId, chapterId, chapterVersion, language}; the client sends no manuscript text. The server reads the single saved chapter, builds bounded head excerpts within the same 19,200 UTF-8 byte budget as continuation (aliases p1..pn, no surrogate splits), and asks for at most five explicitly named candidates. Each returned quote is reconstructed server-side from the cited passage alias; a candidate whose name does not occur literally in that passage, or duplicates an earlier one, is dropped. Nothing is persisted - the writer reviews candidates in the editor first.
+- **M21 - Approval and deduplication.** POST /api/stories/:storyId/deck/approve accepts exactly {chapterId, chapterVersion, draft}, where draft reuses the strict deck contract. One D1 batch conditionally inserts only when the story and chapter are owned at that saved version and no entry with the same kind and normalized (trimmed, lower-cased) name exists: success returns 201 {entry}, an existing duplicate returns 200 {duplicate} unchanged, a stale chapter version returns 409, and unowned/missing scope returns 404. Approval never modifies the manuscript.
+- **M22 - Chapter summaries.** 0006_chapter_summaries.sql creates chapter_summaries (one row per chapter, cascade on chapter delete). GET /api/chapters/:chapterId/summary returns {version, text, source, stale, included: 1, total: 1}, where source is the chapter's current version as a string and version: 0 means never saved. PUT saves or clears (empty text) under an optimistic version+source guard, answering 409 with the current summary version on mismatch. POST returns an AI proposal {version, source, text, partial, included, total} and never persists it; the writer saves explicitly with PUT. A saved summary is kept verbatim after its chapter moves on and is only reported stale.
+- **M23 - Volume summaries.** 0007_volume_summaries.sql creates volume_summaries. GET/PUT/POST /api/volumes/:volumeId/summary mirror the chapter shape, but source is a compact server fingerprint over the volume's chapter and chapter-summary versions. Generation uses only writer-saved chapter summaries - never chapter prose - within the same 19,200-byte excerpt budget, and included/total report coverage; any change to an included chapter summary moves the fingerprint, so a stored volume summary reports stale and generation restarts from a fresh read.
+
+The editor outline gains a responsive, bilingual collapsible **Chapter tools / Alat bab** section that lazily mounts entity review and the chapter/volume summary editors with the workspace's authenticated request, the existing ContinuationConfig and the editor's locked state. Switching chapter or session unmounts them (aborting in-flight work) without remounting the editor or outline, Ctrl/Cmd+S inside the tools never flushes the chapter, and generation always starts from the synced saved chapter via ChapterSync.
+
+### Proposed V2 milestones (M24-32)
+
+24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
 
 ## Risks
 

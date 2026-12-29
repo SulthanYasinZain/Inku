@@ -10,6 +10,7 @@ import deckLinks from './deckLinks'
 import deckMentions from './deckMentions'
 import decks from './decks'
 import stories from './stories'
+import volumeSummaries from './volumeSummaries'
 
 export function createApp(provider?: ContinuationProvider) {
   const app = new Hono<ApiEnv>()
@@ -40,6 +41,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.route('/', deckLinks)
   app.route('/', deckMentions)
   app.route('/', chapterSummaries)
+  app.route('/', volumeSummaries)
   app.route('/', continuationRoutes(provider))
   app.route('/', extractionRoutes)
 

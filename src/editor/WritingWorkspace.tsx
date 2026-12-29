@@ -30,7 +30,7 @@ const extractApi = '/api/ai/extract'
 // the same 30s budget as continuation instead of the routine 15s.
 function isKnowledgePost(path: string, method?: string) {
   return method === 'POST' && (path === continueApi || path === extractApi
-    || path.endsWith('/deck/approve') || /^\/api\/chapters\/[^/]+\/summary$/.test(path))
+    || path.endsWith('/deck/approve') || /^\/api\/(?:chapters|volumes)\/[^/]+\/summary$/.test(path))
 }
 const chapterApi = (id: string) => `/api/chapters/${encodeURIComponent(id)}`
 const volumeApi = (id: string) => `/api/volumes/${encodeURIComponent(id)}`
@@ -43,9 +43,9 @@ const deckCopy = {
 
 // Chapter tools mount lazily inside the outline so opening a chapter never
 // loads them, and the workspace timeout/session guards above still govern
-// every request. Entity review and the chapter summary editor live here;
-// extraction and AI drafting happen only from explicit consent clicks,
-// never on mount.
+// every request. Entity review and the chapter and volume summary editors
+// live here; extraction and AI drafting happen only from explicit consent
+// clicks, never on mount.
 const toolsCopy = {
   en: {
     title: 'Chapter tools', loading: 'Loading chapter tools…',
@@ -85,6 +85,7 @@ function LazyChapterTools({ language, config, request, locked }: {
     <>
       <entityModule.EntityReview config={config} request={request} locked={locked} />
       <summaryModule.SummaryEditor kind="chapter" config={config} request={request} locked={locked} />
+      <summaryModule.SummaryEditor kind="volume" config={config} request={request} locked={locked} />
     </>
   )
   return (
