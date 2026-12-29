@@ -9,6 +9,8 @@ export type TimelineEvent = {
   sourceQuote: string
   sourceStale: boolean
   reviewState?: 'open' | 'resolved'
+  threadId?: string
+  timelineRole?: 'opening' | 'resolution'
 }
 export type OrderedTimelineEvent = TimelineEvent & { order: number }
 

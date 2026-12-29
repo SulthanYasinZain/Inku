@@ -219,6 +219,10 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 `shared/timelineWorkspace.ts` groups approved timeline events by volume, preserves stable order, filters review states, and keeps stale-source status visible. It is a presentation model only until timeline events receive an owner-scoped persistence route; it does not invent dates, write events, call AI, or modify the manuscript.
 
+### M36 - Timeline continuity checks (local)
+
+`shared/timelineContinuity.ts` reports stale event sources, duplicate chapter anchors, and resolution-before-opening ordering conflicts for writer-defined thread roles. It never reorders events, declares a contradiction, establishes canon, calls AI, or changes the manuscript.
+
 ## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.
