@@ -187,7 +187,14 @@ function GoogleSignIn({ text, callbackURL, finishSessionRecovery }: {
 
 export default function App() {
   const [language, setLanguage] = useState(initialLanguage)
-  const isPrivacy = isPrivacyPath(window.location.pathname)
+  const [pathname, setPathname] = useState(() => window.location.pathname)
+  const isPrivacy = isPrivacyPath(pathname)
+
+  useEffect(() => {
+    function routeChange() { setPathname(window.location.pathname) }
+    window.addEventListener('popstate', routeChange)
+    return () => window.removeEventListener('popstate', routeChange)
+  }, [])
 
   useEffect(() => {
     document.documentElement.lang = language

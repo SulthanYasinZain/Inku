@@ -23,7 +23,13 @@ export function Bookshelf({ list, language, text, creating, onCreate, onAction }
           <div className="shelf-stage">
             <div className="book-scene">
               <a id={bookLinkId(story.id)} className="book-link" href={storyHref(story.id)}
-                aria-label={`${text.open}: ${story.title}`} aria-describedby={`story-info-${story.id}`}>
+                aria-label={`${text.open}: ${story.title}`} aria-describedby={`story-info-${story.id}`}
+                onClick={(event) => {
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+                  event.preventDefault()
+                  window.history.pushState(null, '', storyHref(story.id))
+                  window.dispatchEvent(new PopStateEvent('popstate'))
+                }}>
                 <span className="book-binding" data-cover-color={story.coverColor} aria-hidden="true">
                   <span className="book-cover">
                     <span className="book-title"><bdi>{story.title}</bdi></span>
