@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { continuationRoutes, type ContinuationProvider } from './ai/continue'
+import extractionRoutes from './ai/extraction'
 import { apiError, type ApiEnv } from './api'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
@@ -34,6 +35,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.route('/', deckLinks)
   app.route('/', deckMentions)
   app.route('/', continuationRoutes(provider))
+  app.route('/', extractionRoutes)
 
   app.notFound((c) => apiError(c, 'NOT_FOUND'))
   app.onError((_error, c) => apiError(c, 'DEPENDENCY_UNAVAILABLE'))
