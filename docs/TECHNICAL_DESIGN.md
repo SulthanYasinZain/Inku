@@ -183,6 +183,10 @@ The current implementation is intentionally lexical and transparent, using M24â€
 
 The retrieval adapter in `worker/ai/retrievalContext.ts` is the safe boundary for a future continuation integration. It accepts only owner-checked, current writer-approved sources, removes stale sources, preserves stable IDs and versions, abstains on no matches, and retains the 19,200-byte budget. It does not change the live continuation route, call AI, or read D1; M27 must add source loading and citation mapping only after an authorized design and synthetic evaluation.
 
+### M27 - Conservative continuity review (local)
+
+`shared/continuity.ts` provides review-only deterministic checks over writer-supplied facts. It reports stale supporting sources, explicit conflicting terms, and unverified expected terms with local evidence. Missing terms are prompts, never proof; the checker does not establish canon, modify prose, call AI, or write D1.
+
 ### Proposed V2 milestones (M24-32)
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
