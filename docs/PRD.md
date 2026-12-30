@@ -170,7 +170,7 @@ Personal and global exhaustion return distinct 429 states. Quota reservation is 
 - Disclose cloud storage and third-party AI processing (Cloudflare Workers AI) in Indonesian and English privacy policies.
 - Hard-delete cloud stories on request (cascade chapters/volumes). Disclose that D1 recovery mechanisms may retain recoverable data up to seven days on Free, and that disconnected devices cannot be erased remotely.
 - Never claim end-to-end encryption. Minimize OAuth token storage.
-- `.txt` export available from the editor regardless of AI availability.
+- `.txt`, EPUB, and DOCX manuscript export available from the editor regardless of AI availability.
 
 ## 7. Key UX principles
 

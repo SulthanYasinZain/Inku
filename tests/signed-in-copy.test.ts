@@ -6,7 +6,7 @@ import { DECK_DETAIL_LIMIT, DECK_FIELDS, DECK_KINDS, DECK_NAME_LIMIT, DECK_SUMMA
 import { DeckProfile, deckKinds } from '../src/decks/DeckProfile'
 import { continuationCopy } from '../src/editor/continuationCopy'
 import { editorCopy } from '../src/editor/copy'
-import { exportCopy } from '../src/editor/ExportActions'
+import { ExportActions, exportCopy } from '../src/editor/ExportActions'
 import { languages } from '../src/i18n'
 import { coverColorNames, libraryCopy } from '../src/library/copy'
 
@@ -44,12 +44,29 @@ describe('signed-in copy', () => {
   })
 
   it('distinguishes permanent story deletion from manuscript-only export in both locales', () => {
-    expect(libraryCopy.id.atCapacity).toMatch(/\.txt hanya menyimpan naskah yang sudah tersinkron, bukan Katalog cerita/)
-    expect(libraryCopy.en.atCapacity).toMatch(/\.txt export keeps only the synced manuscript, not the Story deck/)
+    expect(libraryCopy.id.atCapacity).toMatch(/Ekspor hanya menyimpan naskah yang sudah tersinkron, bukan Katalog cerita/)
+    expect(libraryCopy.en.atCapacity).toMatch(/An export keeps only the synced manuscript, not the Story deck/)
     expect(libraryCopy.id.deleteWarning).toMatch(/dihapus permanen.*volume, bab, serta entri, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita/)
     expect(libraryCopy.en.deleteWarning).toMatch(/permanently deletes.*volumes, chapters, and Story deck entries, relationships, passage links, and saved quotes/)
-    expect(exportCopy.id.savedNote).toMatch(/\.txt.*hanya berisi naskah.*Catatan, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita tidak disertakan.*draf yang belum tersinkron dan salinan konflik/)
-    expect(exportCopy.en.savedNote).toMatch(/\.txt.*only the manuscript.*excludes Story deck notes, relationships, passage links, and saved quotes.*unsynced drafts and conflict copies/)
+    expect(exportCopy.id.savedNote).toMatch(/TXT, EPUB, dan DOCX hanya berisi naskah.*Catatan, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita tidak disertakan.*draf yang belum tersinkron dan salinan konflik.*EPUB dan DOCX mempertahankan judul, penekanan, dan baris baru/)
+    expect(exportCopy.en.savedNote).toMatch(/TXT, EPUB, and DOCX contain only the manuscript.*exclude Story deck notes, relationships, passage links, and saved quotes.*unsynced drafts and conflict copies.*EPUB and DOCX preserve headings, emphasis, and line breaks/)
+  })
+
+  it.each(languages)('renders the export format selector with EPUB selected in %s', (language) => {
+    const markup = renderToStaticMarkup(createElement(ExportActions, {
+      storyId: 'story-1',
+      text: exportCopy[language],
+      descriptionId: 'story-export-description',
+      cancelText: 'Cancel',
+      onClose: () => {},
+      read: async () => ({}),
+    }))
+    const copy = exportCopy[language]
+    expect(markup).toContain(copy.savedNote)
+    expect(markup).toContain(copy.formatLegend)
+    for (const label of Object.values(copy.formats)) expect(markup).toContain(label)
+    expect(markup).toMatch(/checked=""[^>]*value="epub"/)
+    expect(markup).not.toMatch(/checked=""[^>]*value="(?:txt|docx)"/)
   })
 
   it('names the optional provider processing and the privacy link destination in each locale', () => {

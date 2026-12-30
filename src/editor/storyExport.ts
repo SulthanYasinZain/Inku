@@ -1,6 +1,7 @@
 import { normalizeTitle, type StoryExportPage } from '../../shared/contracts'
 import { DOCUMENT_SCHEMA_VERSION, validateDocument } from '../../shared/document'
 import { storiesApi } from '../library/api'
+import { buildStoryExportBlob, type StoryExportBook, type StoryExportFormat } from './exportFormats'
 import { plainText, TEXT_MIME } from './recoveryCopy'
 
 type ReadSavedStory = (path: string, signal: AbortSignal) => Promise<unknown>
@@ -66,20 +67,27 @@ function manifest(response: unknown, storyId: string) {
   return { title: heading(story.title), volumes, count: chapterIds.size }
 }
 
-/** Use the fresh outline as the point-in-time reference; keep only one page of prose JSON. */
-export async function assembleStoryExport(storyId: string, read: ReadSavedStory, signal: AbortSignal) {
+/** Use the fresh outline as the point-in-time reference; text streams pages, while packaged formats keep validated chapters. */
+export async function assembleStoryExport(
+  storyId: string,
+  read: ReadSavedStory,
+  signal: AbortSignal,
+  format: StoryExportFormat = 'txt',
+) {
   const path = storiesApi(storyId)
   signal.throwIfAborted()
   const reference = manifest(await read(path, signal), storyId)
   signal.throwIfAborted()
-  const parts = [`${reference.title}\n`]
+  const parts = format === 'txt' ? [`${reference.title}\n`] : []
+  const bookVolumes: StoryExportBook['volumes'] = format === 'txt' ? []
+    : reference.volumes.map((volume) => ({ title: volume.title, chapters: [] }))
   let volumeIndex = 0
   let chapterIndex = 0
   let remaining = reference.count
   let cursor: StoryExportPage['nextCursor'] = null
 
   function openVolume() {
-    if (chapterIndex === 0) parts.push(`\n${reference.volumes[volumeIndex].title}\n`)
+    if (chapterIndex === 0 && format === 'txt') parts.push(`\n${reference.volumes[volumeIndex].title}\n`)
   }
 
   do {
@@ -102,7 +110,8 @@ export async function assembleStoryExport(storyId: string, read: ReadSavedStory,
           chapter.title !== expected.title || chapter.schemaVersion !== DOCUMENT_SCHEMA_VERSION ||
           !validateDocument(chapter.content)) invalid()
       openVolume()
-      parts.push('\n', plainText(expected.title, chapter.content))
+      if (format === 'txt') parts.push('\n', plainText(expected.title, chapter.content))
+      else bookVolumes[volumeIndex].chapters.push({ title: expected.title, content: chapter.content })
       lastPair = `${volume.position}:${expected.position}`
       remaining--
       if (++chapterIndex === volume.chapters.length) {
@@ -120,5 +129,9 @@ export async function assembleStoryExport(storyId: string, read: ReadSavedStory,
     volumeIndex++
   }
   signal.throwIfAborted()
-  return { title: reference.title, blob: new Blob(parts, { type: TEXT_MIME }) }
+  if (format === 'txt') {
+    return { title: reference.title, blob: new Blob(parts, { type: TEXT_MIME }), format }
+  }
+  const blob = buildStoryExportBlob({ id: storyId, title: reference.title, volumes: bookVolumes }, format)
+  return { title: reference.title, blob, format }
 }

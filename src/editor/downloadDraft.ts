@@ -1,11 +1,12 @@
 import type { ProseDocument } from '../../shared/document'
-import { chapterTextBlob, textFileName } from './recoveryCopy'
+import { storyFileName, type StoryExportFormat } from './exportFormats'
+import { chapterTextBlob } from './recoveryCopy'
 
-export function downloadText(title: string, blob: Blob) {
+export function downloadText(title: string, blob: Blob, format: StoryExportFormat = 'txt') {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = textFileName(title)
+  link.download = storyFileName(title, format)
   try {
     link.click()
   } finally {

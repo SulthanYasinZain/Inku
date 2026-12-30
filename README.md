@@ -89,7 +89,7 @@ the Worker is configured, not that Google has accepted the OAuth settings.
 - **M43:** expanded EPUB, DOCX, and/or PDF export.
 - **M44:** V3 evaluation, case study, and release.
 
-M33–M42 are implemented; M43–M44 remain. Each milestone is implemented, tested, committed, pushed, and production-verified separately.
+M33–M43 are implemented; M44 remains. Each milestone is implemented, tested, committed, pushed, and production-verified separately.
 
 ### V4 — future outlook
 

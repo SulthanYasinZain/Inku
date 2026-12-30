@@ -79,13 +79,13 @@ describe('public privacy route', () => {
       'link selected chapter text to a Story deck entry, Inku saves the original quote separately in Cloudflare D1',
       'even if you edit or remove the text from the manuscript, until you unlink it or delete the entry or story',
       'Stored passage links and quotes aren’t sent to AI either. Text still in a chapter may be included in a manuscript excerpt.',
-      '.txt export also excludes stored passage links and quotes from the Story deck',
+      'The TXT, EPUB, and DOCX exports also exclude stored passage links and quotes from the Story deck',
     ]],
     ['id', [
       'menautkan teks pilihan dari bab ke entri Katalog cerita, Inku menyimpan kutipan aslinya secara terpisah di Cloudflare D1',
       'meski teksnya kamu ubah atau hapus dari naskah, sampai kamu melepas tautannya atau menghapus entri atau ceritanya',
       'Tautan ke teks bab dan kutipan yang disimpan di Katalog cerita juga tidak dikirim ke AI. Teks yang masih ada di bab bisa ikut terkirim sebagai bagian dari cuplikan naskah.',
-      'Ekspor .txt juga tidak menyertakan tautan ke teks bab atau kutipan yang disimpan di Katalog cerita.',
+      'Ekspor TXT, EPUB, dan DOCX juga tidak menyertakan tautan ke teks bab atau kutipan yang disimpan di Katalog cerita.',
     ]],
   ] as const)('discloses how linked passage snapshots are handled in %s', (language, disclosures) => {
     const page = renderRoute('/privacy', language)

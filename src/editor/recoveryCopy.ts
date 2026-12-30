@@ -26,7 +26,7 @@ export function chapterTextBlob(title: string, content: ProseDocument) {
   return new Blob([plainText(title, content)], { type: TEXT_MIME })
 }
 
-export function textFileName(title: string) {
+export function portableFileName(title: string, extension: string) {
   const safe = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '-').trim()
   let prefix = ''
   let bytes = 0
@@ -38,5 +38,9 @@ export function textFileName(title: string) {
   const name = prefix.replace(/[. ]+$/, '') || 'Inku'
   // Windows treats these names (including names with extensions) as devices.
   const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name)
-  return `${reserved ? '_' : ''}${name}.txt`
+  return `${reserved ? '_' : ''}${name}.${extension}`
+}
+
+export function textFileName(title: string) {
+  return portableFileName(title, 'txt')
 }

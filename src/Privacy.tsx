@@ -40,8 +40,8 @@ const copy = {
       {
         heading: 'Ekspor dan hapus cerita',
         paragraphs: [
-          'Kamu bisa mengekspor naskah sebagai berkas teks (.txt). Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
-          'Ekspor .txt juga tidak menyertakan tautan ke teks bab atau kutipan yang disimpan di Katalog cerita.',
+          'Kamu bisa mengekspor naskah sebagai teks (.txt), EPUB (.epub), atau Word (.docx). Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
+          'Ekspor TXT, EPUB, dan DOCX juga tidak menyertakan tautan ke teks bab atau kutipan yang disimpan di Katalog cerita.',
           'Menghapus cerita dari perpustakaan juga menghapus volume, bab, riwayat versi bab yang tersimpan, catatan cerita, hubungan antarcatatannya, tautan ke teks bab, dan kutipan tersimpan dari penyimpanan cloud aktif. Menghapus satu catatan juga menghapus hubungan dan tautan yang terhubung ke catatan itu. Pada paket D1 Free, sistem pemulihan Cloudflare masih dapat memulihkan data yang dihapus hingga tujuh hari.',
           'Inku tidak bisa menghapus salinan di perangkat yang tidak terhubung. Periksa data situs di browser pada setiap perangkat yang pernah kamu pakai. Berkas yang sudah diekspor juga perlu kamu hapus sendiri.',
         ],
@@ -85,8 +85,8 @@ const copy = {
       {
         heading: 'Exporting and deleting stories',
         paragraphs: [
-          'You can export your manuscript as a plain-text file (.txt). The manuscript export doesn’t include separate story notes or their relationships.',
-          'The .txt export also excludes stored passage links and quotes from the Story deck.',
+          'You can export your manuscript as plain text (.txt), EPUB (.epub), or Word (.docx). The manuscript export doesn’t include separate story notes or their relationships.',
+          'The TXT, EPUB, and DOCX exports also exclude stored passage links and quotes from the Story deck.',
           'Deleting a story from your library also removes its volumes, chapters, saved chapter version history, story notes, their relationships, passage links, and saved quotes from active cloud storage. Deleting an individual note also removes the relationships and passage links connected to it. On the D1 Free plan, Cloudflare’s recovery system may still be able to recover deleted data for up to seven days.',
           'Inku can’t erase copies on disconnected devices. Check the site’s browser data on each device you’ve used. Any files you’ve exported also need to be deleted separately.',
         ],

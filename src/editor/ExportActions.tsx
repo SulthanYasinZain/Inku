@@ -1,15 +1,18 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { Language } from '../i18n'
 import { buttonClass, detailClass, quietClass } from '../ui'
 import { downloadText } from './downloadDraft'
+import { STORY_EXPORT_FORMATS, type StoryExportFormat } from './exportFormats'
 import { assembleStoryExport } from './storyExport'
 
 export const exportCopy = {
   id: {
     action: 'Ekspor',
     heading: 'Ekspor cerita',
-    savedNote: 'Berkas .txt hanya berisi naskah yang tersimpan di akun. Catatan, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita tidak disertakan, begitu juga draf yang belum tersinkron dan salinan konflik.',
+    savedNote: 'TXT, EPUB, dan DOCX hanya berisi naskah yang tersimpan di akun. Catatan, hubungan, tautan ke teks bab, dan kutipan tersimpan di Katalog cerita tidak disertakan, begitu juga draf yang belum tersinkron dan salinan konflik. EPUB dan DOCX mempertahankan judul, penekanan, dan baris baru.',
     localNote: 'Unduhan bab menyertakan teks yang terlihat saat ini, termasuk perubahan yang belum tersimpan.',
+    formatLegend: 'Format',
+    formats: { txt: 'Teks (.txt)', epub: 'EPUB (.epub)', docx: 'Word (.docx)' },
     story: 'Unduh cerita dari akun',
     chapter: 'Unduh bab ini',
     savedChapter: 'Unduh versi tersimpan bab ini',
@@ -20,8 +23,10 @@ export const exportCopy = {
   en: {
     action: 'Export',
     heading: 'Export story',
-    savedNote: 'This .txt contains only the manuscript saved to your account. It excludes Story deck notes, relationships, passage links, and saved quotes, as well as unsynced drafts and conflict copies.',
+    savedNote: 'TXT, EPUB, and DOCX contain only the manuscript saved to your account. They exclude Story deck notes, relationships, passage links, and saved quotes, as well as unsynced drafts and conflict copies. EPUB and DOCX preserve headings, emphasis, and line breaks.',
     localNote: 'The chapter download includes the text you see now, including unsaved changes.',
+    formatLegend: 'Format',
+    formats: { txt: 'Text (.txt)', epub: 'EPUB (.epub)', docx: 'Word (.docx)' },
     story: 'Download account-saved story',
     chapter: 'Download this chapter',
     savedChapter: 'Download saved chapter',
@@ -43,10 +48,12 @@ export function ExportActions({ storyId, text, descriptionId, cancelText, onClos
   downloadChapter?: () => void
   savedChapter?: boolean
 }) {
+  const [format, setFormat] = useState<StoryExportFormat>('epub')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'blocked' | 'failed'>()
   const flight = useRef<AbortController>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
+  const formatName = useId()
 
   useLayoutEffect(() => {
     const stop = () => flight.current?.abort()
@@ -74,10 +81,10 @@ export function ExportActions({ storyId, text, descriptionId, cancelText, onClos
         if (!signal.aborted) setError('blocked')
         return
       }
-      const { title, blob } = await assembleStoryExport(storyId, read, signal)
+      const { title, blob } = await assembleStoryExport(storyId, read, signal, format)
       signal.throwIfAborted()
       if (isCurrent && !isCurrent()) return
-      downloadText(title, blob)
+      downloadText(title, blob, format)
       onClose()
     } catch {
       if (!signal.aborted) setError('failed')
@@ -91,6 +98,18 @@ export function ExportActions({ storyId, text, descriptionId, cancelText, onClos
     <>
       {descriptionId && <p id={descriptionId} className={`mt-3 ${detailClass}`}>{text.savedNote}</p>}
       {downloadChapter && !savedChapter && <p className={`mt-2 ${detailClass}`}>{text.localNote}</p>}
+      <fieldset className="mt-4 min-w-0" disabled={busy}>
+        <legend className="text-sm font-semibold">{text.formatLegend}</legend>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {STORY_EXPORT_FORMATS.map((option) => (
+            <label key={option} className="export-format-option">
+              <input className="sr-only" type="radio" name={formatName} value={option}
+                checked={format === option} onChange={() => { setFormat(option); setError(undefined) }} />
+              {text.formats[option]}
+            </label>
+          ))}
+        </div>
+      </fieldset>
       {busy && <p role="status" className={`mt-3 ${detailClass}`}>{text.working}</p>}
       {error && <p role="alert" className={`mt-3 ${detailClass}`}>{text[error]}</p>}
       {downloadChapter && (

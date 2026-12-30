@@ -58,6 +58,26 @@ describe('assembleStoryExport', () => {
     )
   })
 
+  it.each(['epub', 'docx'] as const)('validates every page before building %s', async (format) => {
+    const { outline, first, last } = fixture()
+    const read = vi.fn().mockResolvedValueOnce(outline).mockResolvedValueOnce(first).mockResolvedValueOnce(last)
+    const result = await assembleStoryExport(storyId, read, new AbortController().signal, format)
+    expect(result.title).toBe('Laut & 海')
+    expect(result.format).toBe(format)
+    expect(result.blob.type).toBe(format === 'epub' ? 'application/epub+zip'
+      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    expect(result.blob.size).toBeGreaterThan(0)
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects a malformed later page for structured exports before building', async () => {
+    const { outline, first, last } = fixture()
+    const read = vi.fn().mockResolvedValueOnce(outline).mockResolvedValueOnce(first).mockResolvedValueOnce({
+      ...last, chapters: [{ ...last.chapters[0], version: 99 }, last.chapters[1]],
+    })
+    await expect(assembleStoryExport(storyId, read, new AbortController().signal, 'epub')).rejects.toThrow(/manifest/)
+  })
+
   it('still verifies the export route for a story containing no chapters', async () => {
     const { outline } = fixture()
     outline.story.chapterCount = 0
