@@ -161,6 +161,7 @@ routes.put('/api/chapters/:id', ...mutation(600_000), async (c) => {
     DB.prepare(`
       DELETE FROM chapter_versions
       WHERE chapter_id = ?1
+        AND changes() = 1
         AND EXISTS (
           SELECT 1 FROM chapters c
           JOIN volumes v ON v.id = c.volume_id

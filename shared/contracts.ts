@@ -84,6 +84,10 @@ export interface ChapterVersionList {
   versions: ChapterVersionSummary[]
 }
 
+export interface ChapterRestored extends ChapterDetail {
+  restoredFrom: number
+}
+
 export type StoryExportPage = {
   chapters: (ChapterDetail & { volumePosition: number })[]
   nextCursor: string | null

@@ -4,7 +4,7 @@ import {
 } from 'react'
 import { useEditor } from '@tiptap/react'
 import type {
-  ChapterDetail, ChapterMetadata, ChapterSaved, StoryDetail, VolumeMetadata,
+  ChapterDetail, ChapterMetadata, ChapterRestored, ChapterSaved, StoryDetail, VolumeMetadata,
 } from '../../shared/contracts'
 import {
   CHAPTER_MAX_BYTES, CHAPTER_WARN_BYTES, DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION, measureBytes, validateDocument, type ProseDocument,
@@ -23,7 +23,7 @@ import { downloadDraft } from './downloadDraft'
 import { ExportActions, exportCopy } from './ExportActions'
 import type { ContinuationConfig } from './ContinuationReview'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
-import { VersionHistory, versionHistoryCopy } from './VersionHistory'
+import { VersionHistory, versionHistoryCopy, type VersionRestoreBlock } from './VersionHistory'
 
 const continueApi = '/api/ai/continue'
 const extractApi = '/api/ai/extract'
@@ -260,6 +260,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const resumeChapter = useRef<string>(undefined)
   const retiring = useRef(Promise.resolve())
   const [copyNotice, setCopyNotice] = useState<'copyFailed' | 'copyMissing' | 'copyRetained' | 'copySaved'>()
+  const [restoreNotice, setRestoreNotice] = useState<number>()
   const lifetime = useRef<AbortController>(null)
   const auth = useRef({ access, sessionId, onUnauthorized })
   const busyRef = useRef(!!story.chapterCount)
@@ -276,6 +277,11 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const canEdit = !!sync.current && open?.mode !== 'read-only' && saveIssue !== 'session'
   const isConflict = saveIssue === 'conflict' || saveIssue === 'missing'
   const tooLarge = saveIssue === 'sizeError' || bytes > CHAPTER_MAX_BYTES
+  const restoreBlocked: VersionRestoreBlock | undefined =
+    open?.mode === 'read-only' || !sync.current ? 'readonly'
+      : dirty || syncState?.saving ? 'unsaved'
+        : syncState?.offline ? 'offline'
+          : !canEdit || saveIssue || tooLarge ? 'sync' : undefined
   const exportText = exportCopy[language]
   const appending = dialog?.kind === 'navigation' && dialog.intent.kind === 'chapter'
   const offlineAppend = appending && syncState?.offline
@@ -364,7 +370,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     return released
   }, [])
 
-  const openChapter = useCallback(async (id: string, signal?: AbortSignal, discardCurrent = false) => {
+  const openChapter = useCallback(async (id: string, signal?: AbortSignal, discardCurrent = false, preloaded?: ChapterDetail) => {
     const mount = lifetime.current
     if (!mount || mount.signal.aborted) return false
     const acquisition = signal ? AbortSignal.any([signal, mount.signal]) : mount.signal
@@ -378,8 +384,18 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     let installed = false
     try {
       if (!active()) return false
-      // Even a takeover must fetch a fresh authenticated server version after obtaining the lock.
-      const data = await fetchChapter(id, acquisition)
+      let data: ChapterDetail | undefined
+      if (preloaded) {
+        if (preloaded.id !== id || preloaded.storyId !== story.id
+          || preloaded.schemaVersion !== DOCUMENT_SCHEMA_VERSION || !validateDocument(preloaded.content)) {
+          setWorkIssue({ code: 'unsupported' })
+          return false
+        }
+        data = preloaded
+      } else {
+        // Even a takeover must fetch a fresh authenticated server version after obtaining the lock.
+        data = await fetchChapter(id, acquisition)
+      }
       if (!data || !active()) return false
       let recovered: RecoveryDraft | undefined
       const parked = inMemory.current.get(id)
@@ -412,6 +428,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
 
       const volumeId = data.volumeId
       function updateOutline(saved: ChapterSaved, nextTitle: string) {
+        setRestoreNotice(undefined)
         setVolumes((volumes) => volumes.map((volume) => volume.id !== volumeId ? volume : {
           ...volume,
           chapters: volume.chapters.map((row) => row.id === saved.id
@@ -709,6 +726,26 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
     else void navigate(intent)
   }
 
+  async function applyRestoredChapter(restored: ChapterRestored) {
+    const editor = sync.current
+    setDialog(undefined)
+    if (!editor || editor.chapterId !== restored.id || editor.state.dirty || busyRef.current) {
+      setWorkIssue({ code: 'loadError', retry: { kind: 'switch', id: restored.id } })
+      return
+    }
+    changeActivity('working')
+    try {
+      const opened = await openChapter(restored.id, undefined, false, restored)
+      if (opened) {
+        setExpanded(false)
+        rememberChapter(restored.id)
+        setRestoreNotice(restored.restoredFrom)
+      }
+    } finally {
+      changeActivity(undefined)
+    }
+  }
+
   function sessionIsCurrent() {
     return auth.current.access === 'active' && auth.current.sessionId === sessionId && lifetime.current?.signal.aborted === false
   }
@@ -905,6 +942,9 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
           {copyNotice && <p role={copyNotice === 'copyFailed' || copyNotice === 'copyMissing' ? 'alert' : 'status'} className="writing-notice writing-size">
             {text[copyNotice]}
           </p>}
+          {restoreNotice !== undefined && (
+            <p role="status" className="writing-notice writing-size">{versionHistoryCopy[language].restored(restoreNotice)}</p>
+          )}
           {saveIssue && saveIssue !== 'sizeError' && (
             <div className="writing-notice">
               <p role="alert">{text[saveIssue]}</p>
@@ -1028,7 +1068,8 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
       )}
       {dialog?.kind === 'history' && dialog.sessionId === sessionId && access === 'active' && (
         <VersionHistory key={`${dialog.chapterId}:${sessionId}`} language={language} chapterId={dialog.chapterId}
-          trigger={historyTrigger} request={request} onClose={() => setDialog(undefined)} />
+          trigger={historyTrigger} request={request} restoreBlocked={restoreBlocked}
+          onRestored={(restored) => void applyRestoredChapter(restored)} onClose={() => setDialog(undefined)} />
       )}
       {showDeck && <LazyDeck key={deckScope} language={language} storyId={story.id} request={request}
         trigger={deckTrigger} onClose={closeDeck} onAccessLost={denyDeck} />}

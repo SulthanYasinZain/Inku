@@ -74,7 +74,7 @@ the Worker is configured, not that Google has accepted the OAuth settings.
 - **M30–M31:** bilingual knowledge-surface polish, synthetic quality gates, and retrieval optimization decision.
 - **M32:** V2 release verification and documentation.
 
-### V3 — upcoming (M33–M44)
+### V3 — in progress (M33–M44)
 
 - **M33:** timeline event foundation.
 - **M34:** writer-approved event extraction.
@@ -85,11 +85,11 @@ the Worker is configured, not that Google has accepted the OAuth settings.
 - **M39:** relationship consistency review.
 - **M40:** chapter version history.
 - **M41:** readable version comparison.
-- **M42:** explicit restore workflow.
+- **M42:** explicit writer-confirmed chapter-version restore.
 - **M43:** expanded EPUB, DOCX, and/or PDF export.
 - **M44:** V3 evaluation, case study, and release.
 
-V3 is not started. Each milestone is intended to be implemented, tested, committed, pushed, and production-verified separately.
+M33–M42 are implemented; M43–M44 remain. Each milestone is implemented, tested, committed, pushed, and production-verified separately.
 
 ### V4 — future outlook
 
