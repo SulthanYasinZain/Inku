@@ -80,7 +80,7 @@ beforeAll(async () => {
     '0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql', '0005_deck_mentions.sql',
     // Disposable local fixture only: M20-23 migrations stay unapplied remotely
     // until separate approval; they are never part of a deploy step here.
-    '0006_chapter_summaries.sql', '0007_volume_summaries.sql',
+    '0006_chapter_summaries.sql', '0007_volume_summaries.sql', '0008_chapter_versions.sql',
   ]) {
     if (file === '0003_story_cover.sql') {
       const { user, cookie } = await writer()

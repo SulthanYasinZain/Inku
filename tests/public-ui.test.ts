@@ -49,22 +49,26 @@ describe('public privacy route', () => {
 
   it.each([
     ['en', [
+      'up to 50 earlier saved versions of each chapter',
+      'Earlier saved versions are kept when a chapter is replaced, and older ones are removed automatically once the limit is exceeded.',
       'character, item, and location notes you create and any relationships you add between them in Cloudflare D1',
       'doesn’t send story notes or their relationships as AI input',
       'If you write any of that material into your manuscript, it may be included in an excerpt.',
       'The manuscript export doesn’t include separate story notes or their relationships.',
-      'also removes its volumes, chapters, story notes, their relationships, passage links, and saved quotes from active cloud storage',
+      'also removes its volumes, chapters, saved chapter version history, story notes, their relationships, passage links, and saved quotes from active cloud storage',
       'Deleting an individual note also removes the relationships and passage links connected to it.',
     ]],
     ['id', [
+      'hingga 50 versi tersimpan sebelumnya dari setiap bab',
+      'Versi sebelumnya disimpan saat bab diganti, dan versi yang lebih lama dihapus otomatis setelah melewati batas tersebut.',
       'catatan tokoh, benda, dan lokasi yang kamu buat, beserta hubungan yang kamu tambahkan antarcatatan, di Cloudflare D1',
       'tidak mengirim catatan cerita atau hubungan antarcatatan sebagai masukan AI',
       'Jika kamu memasukkan isinya ke naskah, isi tersebut bisa ikut terkirim sebagai bagian dari cuplikan.',
       'Ekspor naskah tidak menyertakan catatan cerita atau hubungan antarcatatan secara terpisah.',
-      'juga menghapus volume, bab, catatan cerita, hubungan antarcatatannya, tautan ke teks bab, dan kutipan tersimpan dari penyimpanan cloud aktif',
+      'juga menghapus volume, bab, riwayat versi bab yang tersimpan, catatan cerita, hubungan antarcatatannya, tautan ke teks bab, dan kutipan tersimpan dari penyimpanan cloud aktif',
       'Menghapus satu catatan juga menghapus hubungan dan tautan yang terhubung ke catatan itu.',
     ]],
-  ] as const)('discloses deck storage, AI, export, and deletion in %s', (language, disclosures) => {
+  ] as const)('discloses deck storage, version history, AI, export, and deletion in %s', (language, disclosures) => {
     const page = renderRoute('/privacy', language)
 
     for (const disclosure of disclosures) expect(page).toContain(disclosure)

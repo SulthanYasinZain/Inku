@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import {
-  normalizeTitle, type ChapterDetail, type ChapterMetadata, type ChapterSaved, type VolumeMetadata,
+  CHAPTER_HISTORY_LIMIT, normalizeTitle, type ChapterDetail, type ChapterMetadata, type ChapterSaved,
+  type VolumeMetadata,
 } from '../shared/contracts'
 import {
   CHAPTER_MAX_BYTES, DEFAULT_DOC, DOCUMENT_SCHEMA_VERSION, measureBytes, validateDocument,
@@ -137,13 +138,42 @@ routes.put('/api/chapters/:id', ...mutation(600_000), async (c) => {
   if (measureBytes(json) > CHAPTER_MAX_BYTES) return apiError(c, 'CHAPTER_TOO_LARGE')
 
   const { DB } = c.env
-  const saved = await DB.prepare(`
-    UPDATE chapters SET version = version + 1, updated_at = ?, content_json = ?,
-      schema_version = ?, title = COALESCE(?, title)
-    WHERE id = ? AND version = ? AND EXISTS (${chapterOwner})
-    RETURNING id, version, updated_at AS updatedAt
-  `).bind(Date.now(), json, schemaVersion, title ?? null, id, version, c.var.userId).first<ChapterSaved>()
-  if (saved) return c.json(saved)
+  // Archive the replaced snapshot and update the chapter in one transaction.
+  // Both statements are guarded by the same version and ownership predicates,
+  // so a stale or foreign write cannot create history. Retention is bounded
+  // and also only runs when this exact save succeeded.
+  const [, saved] = await DB.batch<ChapterSaved>([
+    DB.prepare(`
+      INSERT INTO chapter_versions (chapter_id, version, title, content_json, schema_version, created_at, updated_at)
+      SELECT c.id, c.version, c.title, c.content_json, c.schema_version, c.created_at, c.updated_at
+      FROM chapters c
+      JOIN volumes v ON v.id = c.volume_id
+      JOIN stories s ON s.id = v.story_id
+      WHERE c.id = ? AND c.version = ? AND s.user_id = ?
+      ON CONFLICT (chapter_id, version) DO NOTHING
+    `).bind(id, version, c.var.userId),
+    DB.prepare(`
+      UPDATE chapters SET version = version + 1, updated_at = ?, content_json = ?,
+        schema_version = ?, title = COALESCE(?, title)
+      WHERE id = ? AND version = ? AND EXISTS (${chapterOwner})
+      RETURNING id, version, updated_at AS updatedAt
+    `).bind(Date.now(), json, schemaVersion, title ?? null, id, version, c.var.userId),
+    DB.prepare(`
+      DELETE FROM chapter_versions
+      WHERE chapter_id = ?1
+        AND EXISTS (
+          SELECT 1 FROM chapters c
+          JOIN volumes v ON v.id = c.volume_id
+          JOIN stories s ON s.id = v.story_id
+          WHERE c.id = ?1 AND c.version = ?2 AND s.user_id = ?3
+        )
+        AND version NOT IN (
+          SELECT version FROM chapter_versions WHERE chapter_id = ?1 ORDER BY version DESC LIMIT ?4
+        )
+    `).bind(id, version + 1, c.var.userId, CHAPTER_HISTORY_LIMIT),
+  ])
+  const row = saved.results[0]
+  if (row) return c.json(row)
 
   const current = await DB.prepare(`SELECT version FROM chapters WHERE id = ? AND EXISTS (${chapterOwner})`)
     .bind(id, c.var.userId).first<number>('version')

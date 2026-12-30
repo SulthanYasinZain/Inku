@@ -64,6 +64,26 @@ export interface ChapterDetail extends Omit<ChapterMetadata, 'createdAt'> {
   content: ProseDocument
 }
 
+export const CHAPTER_HISTORY_LIMIT = 50
+
+export interface ChapterVersionSummary {
+  version: number
+  title: string
+  schemaVersion: number
+  createdAt: number
+  updatedAt: number
+  current: boolean
+}
+
+export interface ChapterVersionDetail extends ChapterVersionSummary {
+  content: ProseDocument
+}
+
+export interface ChapterVersionList {
+  currentVersion: number
+  versions: ChapterVersionSummary[]
+}
+
 export type StoryExportPage = {
   chapters: (ChapterDetail & { volumePosition: number })[]
   nextCursor: string | null

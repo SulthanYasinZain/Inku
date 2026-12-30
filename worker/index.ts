@@ -6,6 +6,7 @@ import approveSuggestion from './approveSuggestion'
 import { AUTH_BASE_PATH, createAuth, isGoogleSignInConfigured } from './auth'
 import chapters from './chapters'
 import chapterSummaries from './chapterSummaries'
+import chapterVersions from './chapterVersions'
 import deckLinks from './deckLinks'
 import deckMentions from './deckMentions'
 import decks from './decks'
@@ -34,6 +35,7 @@ export function createApp(provider?: ContinuationProvider) {
   app.get('/api/auth-config', (c) => c.json({ googleConfigured: isGoogleSignInConfigured(c.env) }))
   app.route('/', stories)
   app.route('/', chapters)
+  app.route('/', chapterVersions)
   // Approve stays ahead of the generic deck entry routes so its literal
   // segment is never read as an entry id.
   app.route('/', approveSuggestion)

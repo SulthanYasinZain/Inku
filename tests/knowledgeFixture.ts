@@ -17,14 +17,13 @@ const defaultMigrations = [
   '0001_auth.sql', '0002_writing.sql', '0003_story_cover.sql', '0004_story_decks.sql', '0005_deck_mentions.sql',
 ]
 
-// Migrations 0006 and 0007 land with later knowledge milestones and their
-// exact filenames are not this fixture's business: apply any present files
-// with those prefixes, in order, and skip them until they exist.
+// Later milestone migrations are applied by any present files with those
+// prefixes, in order, so this fixture does not depend on their exact names.
 async function availableMigrations(extra?: string[]) {
   let discovered: string[] = []
   try {
     discovered = (await readdir(fileURLToPath(new URL('../migrations/', import.meta.url))))
-      .filter((file) => /^000[67]_.*\.sql$/.test(file)).sort()
+      .filter((file) => /^000[678]_.*\.sql$/.test(file)).sort()
   } catch {
     discovered = []
   }
