@@ -231,7 +231,7 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 `src/decks/RelationshipGraph.tsx` provides bilingual graph controls with an accessible list fallback for narrow screens. It filters owner-checked M37 nodes and edges, exposes stable node navigation callbacks, and does not infer, persist, or silently change relationships.
 
-## Risks
+### M39 - Relationship consistency review (local)\n\n`shared/relationshipConsistency.ts` performs deterministic, review-only checks for stale notes involved in relationships, duplicate normalized relationships, missing endpoints, and self-relationships. It preserves input, reports stable issue IDs, and never edits relationships, infers canon, calls AI, or changes the manuscript.\n\n## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.
 
