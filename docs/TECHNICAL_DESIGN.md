@@ -233,9 +233,17 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 `src/decks/RelationshipGraph.tsx` provides bilingual graph controls with an accessible list fallback for narrow screens. It filters owner-checked M37 nodes and edges, exposes stable node navigation callbacks, and does not infer, persist, or silently change relationships.
 
-### M39 - Relationship consistency review (local)\n\n`shared/relationshipConsistency.ts` performs deterministic, review-only checks for stale notes involved in relationships, duplicate normalized relationships, missing endpoints, and self-relationships. It preserves input, reports stable issue IDs, and never edits relationships, infers canon, calls AI, or changes the manuscript.\n\n### M40 - Chapter version history
+### M39 - Relationship consistency review (local)
+
+`shared/relationshipConsistency.ts` performs deterministic, review-only checks for stale notes involved in relationships, duplicate normalized relationships, missing endpoints, and self-relationships. It preserves input, reports stable issue IDs, and never edits relationships, infers canon, calls AI, or changes the manuscript.
+
+### M40 - Chapter version history
 
 `migrations/0008_chapter_versions.sql` adds `chapter_versions`, an owner-scoped archive of replaced chapter snapshots keyed by `(chapter_id, version)` and cascading with chapter/story deletion. A successful versioned `PUT /api/chapters/:id` archives the replaced row and increments the chapter in one D1 batch guarded by the same ownership and version predicates, so stale, foreign, or invalid saves create no history; history is bounded to the latest 50 previous versions per chapter and older rows are pruned only after that successful save. `GET /api/chapters/:id/versions` returns `{currentVersion, versions}` with the current saved version plus archived summaries newest first, and `GET /api/chapters/:id/versions/:version` returns one validated full snapshot (including the current version). History starts with saves after the migration for chapters that already existed; it does not change, restore, or merge manuscript content. Apply `0008_chapter_versions.sql` before pushing code that serves these routes. The privacy page discloses retained version history and deletion.
+
+### M41 - Readable version comparison
+
+`shared/versionComparison.ts` produces a deterministic, read-only block-level prose comparison for headings and paragraphs. It keeps inline text and hard breaks readable, trims common prefixes and suffixes, uses a capped LCS matrix with a deterministic fallback for very large changes, pairs replacements, and returns unchanged, added, removed, and changed rows without mutating either document. `src/editor/VersionHistory.tsx` adds the bilingual History action beside the chapter heading and opens a wide dialog listing saved versions newest first from the M40 endpoints. It defaults to comparing the previous saved version with the current one, lets the writer choose any two versions, fetches both snapshots with `cache: 'no-store'` and abort signals, and renders labeled, localized diff rows with honest loading, error, unchanged, and single-version states. The dialog is read-only, suppresses the chapter save shortcut, restores focus, and exposes no restore, merge, edit, or AI action; unsaved edits and conflict copies remain outside history. No new migration or server route is required for M41.
 
 ## Risks
 

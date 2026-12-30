@@ -23,6 +23,7 @@ import { downloadDraft } from './downloadDraft'
 import { ExportActions, exportCopy } from './ExportActions'
 import type { ContinuationConfig } from './ContinuationReview'
 import { ChapterSync, recoveryDisposition, type SyncState } from './sync'
+import { VersionHistory, versionHistoryCopy } from './VersionHistory'
 
 const continueApi = '/api/ai/continue'
 const extractApi = '/api/ai/extract'
@@ -162,7 +163,8 @@ function WritingBar({ title, library, languageSwitch, actions, onBack }: {
 
 type Intent = { kind: 'library' } | { kind: 'volume' } | { kind: 'switch' | 'reload' | 'chapter'; id: string }
 type Dialog = { kind: 'navigation'; intent: Intent } | { kind: 'renameChapter' } |
-  { kind: 'renameVolume'; volume: VolumeMetadata } | { kind: 'export'; sessionId: string }
+  { kind: 'renameVolume'; volume: VolumeMetadata } | { kind: 'export'; sessionId: string } |
+  { kind: 'history'; chapterId: string; sessionId: string }
 type WorkIssue = 'loadError' | 'unsupported' | 'volumeError' | 'chapterError' | 'firstChapterError'
 type Activity = 'saving' | 'working' | 'copying' | undefined
 type OpenDocument = { chapter: ChapterDetail; key: number; mode: ChapterLease['mode'] | 'read-only' }
@@ -249,6 +251,7 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
   const [deckDenied, setDeckDenied] = useState<string>()
   const [toolsExpanded, setToolsExpanded] = useState(false)
   const deckTrigger = useRef<HTMLButtonElement>(null)
+  const historyTrigger = useRef<HTMLButtonElement>(null)
   const deckScope = JSON.stringify([story.id, userId, sessionId])
   const showDeck = access === 'active' && deckOpen === deckScope && deckDenied !== deckScope
   const sync = useRef<ChapterSync | null>(null)
@@ -949,9 +952,17 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
                 <h2 id="chapter-heading" ref={chapterHeading} tabIndex={-1} className={`min-w-0 wrap-anywhere ${headingClass}`}>
                   <bdi>{open.mode === 'read-only' ? open.chapter.title : title}</bdi>
                 </h2>
-                {open.mode !== 'read-only' && <button type="button" className={quietClass} aria-haspopup="dialog" disabled={busy || !canEdit}
-                  aria-label={text.renameChapter} title={text.renameChapter}
-                  onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>}
+                <div className="flex shrink-0 items-center gap-1">
+                  <button ref={historyTrigger} type="button" className={`${quietClass} px-2 text-sm`} aria-haspopup="dialog"
+                    disabled={busy || access !== 'active' || saveIssue === 'session'}
+                    title={versionHistoryCopy[language].title}
+                    onClick={() => setDialog({ kind: 'history', chapterId: open.chapter.id, sessionId })}>
+                    {versionHistoryCopy[language].action}
+                  </button>
+                  {open.mode !== 'read-only' && <button type="button" className={quietClass} aria-haspopup="dialog" disabled={busy || !canEdit}
+                    aria-label={text.renameChapter} title={text.renameChapter}
+                    onClick={() => setDialog({ kind: 'renameChapter' })}><RenameIcon /></button>}
+                </div>
               </div>
               <ChapterEditor continuation={continuation} request={request} key={open.key} sync={sync.current} content={open.chapter.content} text={text}
                 locked={busy || !canEdit} onMeasure={setBytes} />
@@ -1014,6 +1025,10 @@ function WritingRoom({ story, userId, access, sessionId, library, text, language
             read={(path, signal) => request(path, { signal })}
             downloadChapter={open ? downloadVisibleChapter : undefined} savedChapter={open?.mode === 'read-only'} />
         </EditorDialog>
+      )}
+      {dialog?.kind === 'history' && dialog.sessionId === sessionId && access === 'active' && (
+        <VersionHistory key={`${dialog.chapterId}:${sessionId}`} language={language} chapterId={dialog.chapterId}
+          trigger={historyTrigger} request={request} onClose={() => setDialog(undefined)} />
       )}
       {showDeck && <LazyDeck key={deckScope} language={language} storyId={story.id} request={request}
         trigger={deckTrigger} onClose={closeDeck} onAccessLost={denyDeck} />}
