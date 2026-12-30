@@ -227,6 +227,10 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 `shared/relationshipGraph.ts` provides deterministic nodes, directed labeled edges, neighbors, and connected components from owner-checked deck records. It filters invalid cross-scope references without mutating input. It does not infer relationships, add persistence, or change canon.
 
+### M38 - Relationship graph workspace (local)
+
+`src/decks/RelationshipGraph.tsx` provides bilingual graph controls with an accessible list fallback for narrow screens. It filters owner-checked M37 nodes and edges, exposes stable node navigation callbacks, and does not infer, persist, or silently change relationships.
+
 ## Risks
 
 Workers Free 10ms CPU/invocation (measure OAuth, 500KB validation, context build); D1 free 50 queries/invocation, 500MB DB, 2MB row, 100 bound params, 100KB SQL; route /api/* to Worker before SPA fallback; exact localhost vs 127.0.0.1 for cookies; local/remote migration drift; concurrency and account-switch tests; AI malformed JSON/fake IDs/Unicode; stay on Workers Free for no-paid-fallback guarantee.

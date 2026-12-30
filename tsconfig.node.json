@@ -11,5 +11,5 @@
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.node.tsbuildinfo"
   },
   "include": ["vite.config.ts", "vitest.config.ts", "scripts", "tests", "worker-configuration.d.ts"],
-  "exclude": ["tests/public-ui.test.ts", "tests/signed-in-copy.test.ts"]
+  "exclude": ["tests/public-ui.test.ts", "tests/signed-in-copy.test.ts", "tests/relationship-graph-ui.test.ts"]
 }
