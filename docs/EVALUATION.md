@@ -103,4 +103,29 @@ On **2026-12-22, 05:37–05:40 UTC**, Round B kept the same fixtures and setting
 
 One first response per fixture per round does not establish repeatability, broad usefulness, or resistance to embedded instructions. The REST runs do not establish signed-in Worker binding behavior, writer-facing latency, or adoption. They neither confirm a deployment of this revision nor substitute for a production walkthrough.
 
-[Case study](CASE_STUDY.md) · [Product success criteria](PRD.md#10-success-criteria--demonstration) · [Technical design](TECHNICAL_DESIGN.md)
+## V3 evaluation: revision safety and publishing
+
+**Local: the selected V3 feature suites pass 13 files / 90 tests; `npm run eval:v3` adds four gate tests for 14 files / 94 tests. The gate passes on this local evidence with explicit local-only scope metadata.**
+
+```sh
+npm run eval:v3
+```
+
+The [`evaluateV3` gate](../evaluation/v3.ts) reports `pass` only when timeline safety, relationship safety, version history safety, explicit restore safety, export integrity, bilingual behavior, and writer-control safety all pass; otherwise it returns `hold` with each missing reason. It keeps measured case counts and scope visible. The [M44 tests](../tests/v3-evaluation.test.ts) pin the gate, hold reasons, counts, and scope.
+
+| Surface | Local evidence | Tests | Scope |
+| --- | --- | ---: | --- |
+| Timeline foundation, approved suggestions, workspace model, continuity | Deterministic ordering, server-resolved evidence contract, grouped and filtered rows, stale/duplicate/order findings; no input mutation. | 13 | Shared models only in M33–M36: no D1 table or routes, automatic extraction route, or mounted workspace yet. |
+| Relationship graph, bilingual component, consistency review | Stable directed nodes and edges, neighbors/components, accessible EN/ID list fallback, duplicate/stale/malformed findings. | 11 | Shared models and an unmounted component in M37–M39: no new relationship persistence or workspace entry point. |
+| Version history, comparison, explicit restore | Owner-scoped APIs and local D1: stale or foreign saves archive nothing; 50-version retention; cascade deletion; read-only block diff; confirmed restore is additive, guarded by expected version, race-safe, rejects corrupted snapshots, and never rewinds versions. | 35 | Shipped in M40–M42; migration `0008_chapter_versions.sql` was applied before push. |
+| TXT, EPUB 3, and DOCX exports | Deterministic stored ZIP/CRC, EPUB OPF/nav/XHTML and DOCX packages, XML escaping and Unicode, fresh-manifest cursor validation, no partial file, format-aware filenames. | 31 | Shipped client-side in M43 (including earlier TXT cases); no server route or migration; PDF remains deferred. |
+| **Total** | **13 files / 90 tests; `eval:v3` adds 4 gate tests = 14 / 94.** | **94** | **No live model run.** |
+
+### What this does and does not establish
+
+- **Verified locally:** deterministic guardrails, ownership and concurrency checks against temporary local D1, malformed/partial export rejection, bilingual EN/ID copy and rendering, and explicit writer confirmation for restore.
+- **Not evaluated:** writer usability, adoption, live model extraction quality, or mounted timeline/relationship workflows. M33–M39 are local deterministic foundations, not production routes or a claim of full workspace integration.
+- **No live inference:** V3 added no real provider calls or new AI route. The [M14 synthetic continuation findings](#can-a-passage-help-a-writer-continue) and the [M31 retrieval hold](RETRIEVAL_FEASIBILITY.md) remain unchanged; production AI configuration was not altered by M44.
+- **Scope boundaries:** version history retains only archived saved snapshots (latest 50), never unsynced drafts or conflict copies. Restore replaces the current saved chapter as a new version after explicit confirmation, archives the replaced snapshot, and never rewinds version numbers. Exports include only account-saved manuscript content and exclude deck data, pending drafts, and conflict copies; PDF is not implemented.
+
+[Case study](CASE_STUDY.md) · [Product success criteria](PRD.md#10-success-criteria--demonstration) · [Technical design](TECHNICAL_DESIGN.md) · [V3 release notes](RELEASE_V3.md)

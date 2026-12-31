@@ -10,6 +10,7 @@
     "eval:local": "vitest run tests/evaluation.test.ts",
     "eval:retrieval": "vitest run tests/retrieval.test.ts",
     "eval:v2": "vitest run tests/v2-evaluation.test.ts tests/retrieval.test.ts",
+    "eval:v3": "vitest run tests/v3-evaluation.test.ts tests/timeline.test.ts tests/timeline-extraction.test.ts tests/timeline-workspace.test.ts tests/timeline-continuity.test.ts tests/relationship-graph.test.ts tests/relationship-graph-ui.test.ts tests/relationship-consistency.test.ts tests/version-comparison.test.ts tests/chapter-versions.test.ts tests/chapter-restore.test.ts tests/version-history-ui.test.ts tests/export-formats.test.ts tests/story-export.test.ts",
     "verify": "npm run test && npm run build",
     "deploy": "npm run verify && wrangler deploy",
     "cf:types": "wrangler types --strict-vars false",

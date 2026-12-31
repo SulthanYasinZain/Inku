@@ -126,7 +126,7 @@ Workers AI error 3036 maps to `AI_PROVIDER_EXHAUSTED` (429, no guessed reset/Ret
 
 ## Scripts
 
-dev, build, typecheck, test, verify, deploy, cf:types, db:auth:generate (auth generate --config scripts/auth-schema.ts --output migrations/0001_auth.sql --yes), db:migrate:local, db:migrate:remote. Keep remote migrations separate from deploy.
+dev, build, typecheck, test, verify, deploy, cf:types, db:auth:generate (auth generate --config scripts/auth-schema.ts --output migrations/0001_auth.sql --yes), db:migrate:local, db:migrate:remote, eval:local, eval:retrieval, eval:v2, eval:v3. Keep remote migrations separate from deploy.
 
 ## Bilingual release (M13)
 
@@ -209,6 +209,8 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 
 24 evaluate semantic retrieval feasibility; 25 context engine V2; 26 Help me continue V2; 27 continuity; 28 plot threads; 29 story search; 30 bilingual polish; 31 evaluation; 32 release.
 
+33 timeline foundation; 34 writer-approved event contract; 35 timeline workspace model; 36 timeline continuity; 37 relationship graph foundation; 38 bilingual graph component; 39 relationship consistency; 40 chapter version history; 41 readable comparison; 42 explicit restore; 43 EPUB/DOCX export; 44 V3 evaluation, case study, and release.
+
 ### M33 - Timeline foundation (local)
 
 `shared/timeline.ts` defines writer-created timeline events anchored to stable chapter IDs and prose offsets. Events are ordered by volume/chapter structure and stable anchors, with stale source status kept visible. It does not infer dates, extract events, establish canon, call AI, or write D1.
@@ -256,6 +258,10 @@ The M31 gate reports synthetic retrieval recall, control false positives, Englis
 `src/editor/zip.ts` is a dependency-free stored ZIP writer with CRC-32, UTF-8 filename flags, 32-bit bounds checks, and deterministic entry ordering and timestamps for a given date. `src/editor/exportFormats.ts` builds three whole-story formats from one validated book model: plain text; EPUB 3 (stored `mimetype` first with no extra field, `META-INF/container.xml`, OPF manifest and spine, nav TOC, titled volume/chapter XHTML pages, and minimal serif CSS); and DOCX (`[Content_Types].xml`, root and document relationships, WordprocessingML document with Title and Heading1–Heading4 styles, bold/italic/underline/strike runs and hard breaks, plus core/app properties). XML text is escaped, line breaks become `<br/>`, and invalid XML code points or unpaired surrogates are replaced.
 
 `src/editor/storyExport.ts` accepts an optional format (default `txt`), reuses the fresh-manifest and validated cursor pages, keeps streaming parts for text, and gathers validated chapter documents into the book model for EPUB/DOCX. `src/editor/ExportActions.tsx` adds a bilingual radio format selector (TXT, EPUB, DOCX; EPUB default) while preserving the existing busy, error, cancel, abort, and close behavior; `src/editor/downloadDraft.ts` uses format-aware portable filenames. All formats contain only the account-saved manuscript and preserve volume/chapter order and empty volume headings; they exclude deck data, unsynced drafts, and conflict copies. No new server route or migration is required. PDF remains unimplemented; the privacy page discloses the three available formats.
+
+### M44 - V3 evaluation, case study, and release
+
+`evaluation/v3.ts` applies the M44 release gate to measured local V3 results. `evaluateV3` reports `pass` only when timeline safety, relationship safety, version history safety, explicit restore safety, export integrity, bilingual behavior, and writer-control safety all pass; otherwise it returns `hold` with each missing reason. It preserves measured case counts and exposes `V3_EVALUATION_SCOPE`: timeline `local-foundations-only`, relationship graph `local-component-only`, version history `editor-and-api`, exports `editor-client`, and live inference `not-evaluated`. `tests/v3-evaluation.test.ts` pins the pass/hold reasons, counts, and scope. `npm run eval:v3` runs the selected V3 feature suites and gate (14 files, 94 tests); full local verification passes 45 files / 506 tests with bounded workers. No AI provider call or new migration is part of M44. `docs/RELEASE_V3.md`, `docs/EVALUATION.md`, `docs/CASE_STUDY.md`, and `README.md` record the release and distinguish shipped editor/API surfaces from local-only timeline/relationship foundations.
 
 ## Risks
 

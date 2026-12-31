@@ -2,7 +2,7 @@
 
 An Indonesian- and English-language fiction editor with optional AI assistance grounded in selected passages from your saved draft.
 
-[Case study](docs/CASE_STUDY.md) · [Evaluation](docs/EVALUATION.md) · [Product requirements](docs/PRD.md) · [Technical design](docs/TECHNICAL_DESIGN.md)
+[Case study](docs/CASE_STUDY.md) · [Evaluation](docs/EVALUATION.md) · [V3 release notes](docs/RELEASE_V3.md) · [V2 release notes](docs/RELEASE_V2.md) · [Product requirements](docs/PRD.md) · [Technical design](docs/TECHNICAL_DESIGN.md)
 
 ## Quickstart
 
@@ -74,7 +74,7 @@ the Worker is configured, not that Google has accepted the OAuth settings.
 - **M30–M31:** bilingual knowledge-surface polish, synthetic quality gates, and retrieval optimization decision.
 - **M32:** V2 release verification and documentation.
 
-### V3 — in progress (M33–M44)
+### V3 — released (M33–M44)
 
 - **M33:** timeline event foundation.
 - **M34:** writer-approved event extraction.
@@ -86,14 +86,14 @@ the Worker is configured, not that Google has accepted the OAuth settings.
 - **M40:** chapter version history.
 - **M41:** readable version comparison.
 - **M42:** explicit writer-confirmed chapter-version restore.
-- **M43:** expanded EPUB, DOCX, and/or PDF export.
-- **M44:** V3 evaluation, case study, and release.
+- **M43:** expanded EPUB 3 and DOCX export alongside TXT (PDF deferred).
+- **M44:** V3 evaluation gate, case study update, and release notes.
 
-M33–M43 are implemented; M44 remains. Each milestone is implemented, tested, committed, pushed, and production-verified separately.
+V3 is complete through M44. M40–M43 are integrated in the editor and API; M33–M39 remain deterministic local foundations (timeline and relationship models plus a graph component) without production persistence routes or a mounted workspace entry point. See [V3 release notes](docs/RELEASE_V3.md).
 
 ### V4 — future outlook
 
-V4 will remain unstarted until V3 is complete. Possible future directions include separately authorized embedding/Vectorize retrieval if it passes the M31 quality and cost gates, collaboration, advanced worldbuilding, relationship visualization improvements, style and cliché analysis, richer timelines, and additional publishing formats. These are ideas, not committed scope.
+V4 is unstarted. Possible future directions include wiring the local timeline and relationship foundations into persisted workspace surfaces, separately authorized embedding/Vectorize retrieval if it passes the M31 quality and cost gates, collaboration, advanced worldbuilding, style and cliché analysis, and additional publishing formats. These are ideas, not committed scope.
 
 ## History
 
